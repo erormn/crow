@@ -65,3 +65,11 @@ TEST_CASE("static_switches flips shared/static pairs and BUILD_STATIC_LIBS")
     CHECK(sw[1] == std::pair<std::string, std::string>{"CARES_SHARED", "OFF"});
     CHECK(sw[2] == std::pair<std::string, std::string>{"CARES_STATIC", "ON"});
 }
+
+TEST_CASE("disable_extra_switches turns negated extra options on")
+{
+    CMakeCache cache = cache_of("EVENT__DISABLE_TESTS:BOOL=OFF\nEVENT__DISABLE_SAMPLES:BOOL=OFF\n"
+                                "FT_DISABLE_ZLIB:BOOL=OFF\nKEEP_DISABLE_TESTS:BOOL=OFF\n");
+    CHECK(disable_extra_switches(cache, {"KEEP_DISABLE_TESTS"}) ==
+          std::vector<std::string>{"EVENT__DISABLE_SAMPLES", "EVENT__DISABLE_TESTS"});
+}

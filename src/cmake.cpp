@@ -45,6 +45,18 @@ namespace crow {
             return false;
         }
 
+        const std::set<std::string> &extra_tokens()
+        {
+            static const std::set<std::string> extras = {
+                "TEST",        "TESTS",         "TESTING",  "EXAMPLE",   "EXAMPLES",   "DOC",
+                "DOCS",        "DOCUMENTATION", "BENCH",    "BENCHMARK", "BENCHMARKS", "FUZZ",
+                "FUZZER",      "FUZZERS",       "FUZZING",  "DEMO",      "DEMOS",      "TOOL",
+                "TOOLS",       "PROGRAM",       "PROGRAMS", "EXE",       "EXES",       "EXECUTABLE",
+                "EXECUTABLES", "SAMPLE",        "SAMPLES",  "UTILS",     "UTILITIES",  "MANPAGES",
+                "WERROR"};
+            return extras;
+        }
+
     }
 
     CMakeCache read_cmake_cache(const fs::path &file)
@@ -71,13 +83,7 @@ namespace crow {
     std::vector<std::string> optional_switches(const CMakeCache &cache,
                                                const std::set<std::string> &keep)
     {
-        static const std::set<std::string> extras = {
-            "TEST",        "TESTS",         "TESTING",  "EXAMPLE",   "EXAMPLES",   "DOC",
-            "DOCS",        "DOCUMENTATION", "BENCH",    "BENCHMARK", "BENCHMARKS", "FUZZ",
-            "FUZZER",      "FUZZERS",       "FUZZING",  "DEMO",      "DEMOS",      "TOOL",
-            "TOOLS",       "PROGRAM",       "PROGRAMS", "EXE",       "EXES",       "EXECUTABLE",
-            "EXECUTABLES", "SAMPLE",        "SAMPLES",  "UTILS",     "UTILITIES",  "MANPAGES",
-            "WERROR"};
+        const auto &extras = extra_tokens();
         std::vector<std::string> out;
         for (const auto &[name, value] : cache) {
             if (keep.count(name) || !is_on(value))
@@ -87,6 +93,26 @@ namespace crow {
                 continue;
             bool extra = name.find("FATAL_WARNINGS") != std::string::npos ||
                          name.find("WARNINGS_AS_ERRORS") != std::string::npos;
+            for (const auto &part : parts)
+                extra = extra || extras.count(part);
+            if (extra)
+                out.push_back(name);
+        }
+        return out;
+    }
+
+    std::vector<std::string> disable_extra_switches(const CMakeCache &cache,
+                                                    const std::set<std::string> &keep)
+    {
+        const auto &extras = extra_tokens();
+        std::vector<std::string> out;
+        for (const auto &[name, value] : cache) {
+            if (keep.count(name) || is_on(value))
+                continue;
+            std::vector<std::string> parts = tokens(name);
+            if (!negated(parts))
+                continue;
+            bool extra = false;
             for (const auto &part : parts)
                 extra = extra || extras.count(part);
             if (extra)

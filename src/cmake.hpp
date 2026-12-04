@@ -20,6 +20,8 @@ namespace crow {
     CMakeCache read_cmake_cache(const std::filesystem::path &file);
     std::vector<std::string> optional_switches(const CMakeCache &cache,
                                                const std::set<std::string> &keep);
+    std::vector<std::string> disable_extra_switches(const CMakeCache &cache,
+                                                    const std::set<std::string> &keep);
     std::vector<std::string> missing_package_switches(const std::string &output,
                                                       const CMakeCache &cache,
                                                       const std::set<std::string> &keep);

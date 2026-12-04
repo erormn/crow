@@ -439,6 +439,9 @@ namespace crow {
                         for (const auto &name : optional_switches(cache, keep))
                             if (!switched_keys.count(name))
                                 more.emplace_back(name, "OFF");
+                        for (const auto &name : disable_extra_switches(cache, keep))
+                            if (!switched_keys.count(name))
+                                more.emplace_back(name, "ON");
                         for (const auto &kv : static_switches(cache, keep))
                             if (!switched_keys.count(kv.first))
                                 more.push_back(kv);
