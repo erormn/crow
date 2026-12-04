@@ -8,6 +8,7 @@
 #include "report.hpp"
 #include "ui.hpp"
 #include "util.hpp"
+#include <algorithm>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -27,6 +28,23 @@ namespace {
             out << crow::paint(line, color) << '\n';
     }
 
+    void parse_feature_list(const std::string &arg, std::vector<std::string> &dst)
+    {
+        std::string cur;
+        for (char c : arg) {
+            if (c == ',' || c == ' ' || c == '\t') {
+                if (!cur.empty()) {
+                    dst.push_back(cur);
+                    cur.clear();
+                }
+            } else {
+                cur += c;
+            }
+        }
+        if (!cur.empty())
+            dst.push_back(cur);
+    }
+
     int usage()
     {
         std::cerr
@@ -35,9 +53,12 @@ namespace {
                "       crow add <git-url> [--name <n>] [--tag <t> | --rev <r>] [--header-only]\n"
                "       crow add --url <url> --sha256 <hash> [--name <n>]\n"
                "       crow remove <name>\n"
-               "       crow build [--release] [--verbose]\n"
-               "       crow run [--release] [-- args]\n"
-               "       crow test [--release] [--verbose] [filter]\n"
+               "       crow build [--release] [--verbose] [--bin <name>] [--features <f1,f2>]\n"
+               "                  [--no-default-features] [--all-features]\n"
+               "       crow run [--release] [--verbose] [--bin <name>] [--features <f1,f2>]\n"
+               "                [--no-default-features] [--all-features] [-- args]\n"
+               "       crow test [--release] [--verbose] [--features <f1,f2>]\n"
+               "                 [--no-default-features] [--all-features] [filter]\n"
                "       crow clean\n"
                "       crow update [name]\n";
         return 2;
@@ -126,31 +147,63 @@ namespace {
         }
 
         if (command == "build") {
-            bool release = false, verbose = false;
+            crow::BuildOptions options;
             for (size_t i = 1; i < args.size(); ++i) {
                 if (args[i] == "--release")
-                    release = true;
+                    options.release = true;
                 else if (args[i] == "--verbose")
-                    verbose = true;
+                    options.verbose = true;
+                else if (args[i] == "--no-default-features")
+                    options.no_default_features = true;
+                else if (args[i] == "--all-features")
+                    options.all_features = true;
+                else if (args[i] == "--bin" && i + 1 < args.size())
+                    options.bin = args[++i];
+                else if (args[i] == "--features" && i + 1 < args.size())
+                    parse_feature_list(args[++i], options.features);
                 else
                     return usage();
             }
-            crow::build_project(fs::current_path(), release, verbose);
+            crow::build_project(fs::current_path(), options);
             return 0;
         }
 
         if (command == "run") {
-            bool release = false;
+            crow::BuildOptions options;
             size_t i = 1;
             for (; i < args.size() && args[i] != "--"; ++i) {
-                if (args[i] != "--release")
+                if (args[i] == "--release")
+                    options.release = true;
+                else if (args[i] == "--verbose")
+                    options.verbose = true;
+                else if (args[i] == "--no-default-features")
+                    options.no_default_features = true;
+                else if (args[i] == "--all-features")
+                    options.all_features = true;
+                else if (args[i] == "--bin" && i + 1 < args.size())
+                    options.bin = args[++i];
+                else if (args[i] == "--features" && i + 1 < args.size())
+                    parse_feature_list(args[++i], options.features);
+                else
                     return usage();
-                release = true;
             }
-            if (crow::load_manifest("crow.toml").type != "bin")
+            auto bins = crow::list_bins(fs::current_path(), options);
+            if (!options.bin.empty()) {
+                if (std::find(bins.begin(), bins.end(), options.bin) == bins.end())
+                    throw crow::Error("no binary target named '" + options.bin + "'");
+            } else if (bins.empty()) {
                 throw crow::Error("only a bin project can be run");
+            } else if (bins.size() == 1) {
+                options.bin = bins[0];
+            } else {
+                std::string joined;
+                for (const auto &b : bins)
+                    joined += (joined.empty() ? "" : ", ") + b;
+                throw crow::Error("multiple binary targets available (" + joined +
+                                  "); pass --bin <name>");
+            }
             crow::Command program;
-            program.argv = {crow::build_project(fs::current_path(), release).string()};
+            program.argv = {crow::build_project(fs::current_path(), options).string()};
             if (i < args.size())
                 program.argv.insert(program.argv.end(), args.begin() + i + 1, args.end());
             std::cout << std::flush;
@@ -158,19 +211,25 @@ namespace {
         }
 
         if (command == "test") {
-            bool release = false, verbose = false;
+            crow::BuildOptions options;
             std::string filter;
             for (size_t i = 1; i < args.size(); ++i) {
                 if (args[i] == "--release")
-                    release = true;
+                    options.release = true;
                 else if (args[i] == "--verbose")
-                    verbose = true;
+                    options.verbose = true;
+                else if (args[i] == "--no-default-features")
+                    options.no_default_features = true;
+                else if (args[i] == "--all-features")
+                    options.all_features = true;
+                else if (args[i] == "--features" && i + 1 < args.size())
+                    parse_feature_list(args[++i], options.features);
                 else if (filter.empty() && args[i].rfind("-", 0) != 0)
                     filter = args[i];
                 else
                     return usage();
             }
-            return crow::test_project(fs::current_path(), release, verbose, filter);
+            return crow::test_project(fs::current_path(), options, filter);
         }
 
         if (command == "update" && args.size() <= 2) {

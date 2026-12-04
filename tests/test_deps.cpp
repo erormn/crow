@@ -118,3 +118,49 @@ TEST_CASE("an archive with the wrong hash is rejected and not cached")
     d.sha256 = platform::sha256(base() / "arc" / "pkg.tar");
     CHECK(fs::exists(fetch(d, lock) / "a.txt"));
 }
+
+TEST_CASE("multiple uncached dependencies are fetched in parallel")
+{
+    platform::set_environment("CROW_CACHE", (base() / "cache_par").string());
+    remove_tree(base() / "cache_par");
+
+    auto make_lib = [&](const std::string &name, int val) {
+        fs::path repo = base() / ("par_" + name);
+        remove_tree(repo);
+        write_file(repo / (name + ".h"), "int " + name + "_val(void);\n");
+        write_file(repo / (name + ".c"),
+                   "int " + name + "_val(void) { return " + std::to_string(val) + "; }\n");
+        write_file(repo / "CMakeLists.txt",
+                   "cmake_minimum_required(VERSION 3.20)\nproject(" + name + " C)\nadd_library(" +
+                       name + " STATIC " + name + ".c)\ninstall(TARGETS " + name +
+                       " DESTINATION lib)\ninstall(FILES " + name + ".h DESTINATION include)\n");
+        git(repo, {"init", "-q"});
+        git(repo, {"add", "-A"});
+        git(repo, {"commit", "-qm", "c"});
+        git(repo, {"tag", "v1"});
+        return repo;
+    };
+
+    fs::path r1 = make_lib("liba", 2);
+    fs::path r2 = make_lib("libb", 3);
+    fs::path r3 = make_lib("libc", 4);
+
+    fs::path dir = base() / "usepar";
+    remove_tree(dir);
+    init_project(dir, "usepar", false);
+    write_file(dir / "crow.toml",
+               read_file(dir / "crow.toml") + "\n[dependencies.liba]\ngit = '" +
+                   r1.generic_string() + "'\ntag = \"v1\"\n[dependencies.libb]\ngit = '" +
+                   r2.generic_string() + "'\ntag = \"v1\"\n[dependencies.libc]\ngit = '" +
+                   r3.generic_string() + "'\ntag = \"v1\"\n");
+    write_file(dir / "src" / "main.c",
+               "#include <liba.h>\n#include <libb.h>\n#include <libc.h>\n"
+               "int main(void) { return liba_val() + libb_val() + libc_val(); }\n");
+
+    build_project(dir, false);
+    CHECK(result(dir, "usepar") == 9);
+    Lock lock = load_lock(dir / "crow.lock");
+    CHECK(lock.count("liba") == 1);
+    CHECK(lock.count("libb") == 1);
+    CHECK(lock.count("libc") == 1);
+}

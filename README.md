@@ -30,21 +30,36 @@ crow test
 name = "hello"
 type = "bin"            # bin | lib | static | shared | custom
 c-standard = "c17"
+cpp-standard = "c++17"  # used when .cpp/.cc/.cxx sources are present
 
 # Optional custom/freestanding build settings:
 # [build]
 # cc = "clang"
+# cxx = "clang++"
 # sources = ["src/**/*.c", "!src/platform/*.c", "src/platform/win32.c", "src/app.rc"]
 # include-dirs = ["vendor/include"]
 # defines = ["MY_DEFINE=1"]
 # libs = ["user32", "shlwapi"]
 # cflags = ["-ffreestanding", "-nostdlib"]
+# cxxflags = ["-fno-exceptions"]
 # ldflags = ["-Wl,/entry:start"]
 # linker-script = "linker.ld"
 # toolchain-file = "tc.cmake"
 # output = "kernel.elf"
 # pre-build = ["python", "gen.py"]
 # post-build = ["llvm-objcopy", "-O", "binary", "{output}", "kernel.bin"]
+#
+# [[bin]]
+# name = "tool"
+# path = "src/bin/tool.c"
+#
+# [features]
+# default = ["fast"]
+# fast = []
+# extra = ["dep:mylib"]
+#
+# [feature.fast]
+# defines = ["FAST=1"]
 #
 # [target.windows]
 # defines = ["WIN32_LEAN_AND_MEAN"]

@@ -54,3 +54,24 @@ TEST_CASE("meson configure lines are counted as checks")
     view.finish(true);
     CHECK(out.str().find("Configured (2 checks, in ") != std::string::npos);
 }
+
+TEST_CASE("kbuild lines are restyled and counted by CustomReport")
+{
+    CHECK(restyle("  CC      kernel/fork.o") == "Compiling fork.o");
+    CHECK(restyle("  HOSTCC  scripts/kconfig/conf.o") == "Compiling conf.o");
+    CHECK(restyle("  LD      vmlinux") == "Linking vmlinux");
+    CHECK(restyle("  WRAP    arch/x86/include/generated/uapi/asm/errno.h") == "Generating errno.h");
+
+    std::ostringstream out;
+    TaskView view(out, "[build] linux (debug)", false, false, 60);
+    CustomReport report(view);
+    report.feed("make[1]: Entering directory '/tmp/linux'\n"
+                "  HOSTCC  scripts/kconfig/conf.o\n"
+                "  CC      kernel/fork.o\n"
+                "  LD      vmlinux\n"
+                "make[1]: Leaving directory '/tmp/linux'\n");
+    report.flush();
+    CHECK(report.units() == 2);
+    CHECK(report.warnings() == 0);
+    CHECK(report.errors() == 0);
+}

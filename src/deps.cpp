@@ -919,14 +919,66 @@ namespace crow {
             toolchain_file = (tc.is_absolute() ? tc : fs::absolute(root) / tc).generic_string();
         }
         std::string chain = cc + " toolchain 5";
-        int index = 0;
-
+        std::vector<const Dependency *> active_deps;
         for (const auto &dep : manifest.deps) {
+            if (dep.enabled)
+                active_deps.push_back(&dep);
+        }
+
+        std::vector<size_t> fetch_indices;
+        std::vector<Dependency> to_fetch;
+        for (size_t i = 0; i < active_deps.size(); ++i) {
+            if (active_deps[i]->path.empty() && !is_cached(*active_deps[i], lock)) {
+                fetch_indices.push_back(i);
+                to_fetch.push_back(*active_deps[i]);
+            }
+        }
+
+        std::map<size_t, fs::path> prefetched;
+        if (to_fetch.size() >= 2) {
+            bool tty = platform::is_terminal();
+            bool color = tty && platform::environment_variable("NO_COLOR").empty();
+            auto fetch_start = std::chrono::steady_clock::now();
+            TaskView fetch_view(std::cout,
+                                "[fetch] " + std::to_string(to_fetch.size()) + " dependencies",
+                                tty && !verbose, color, platform::terminal_width());
+            fetch_view.line("Fetching " + std::to_string(to_fetch.size()) + " dependencies...");
+            auto outcomes = fetch_parallel(
+                to_fetch, lock, [&](size_t done, size_t total, const std::string &dep_name) {
+                    fetch_view.replace("Fetched " + std::to_string(done) + "/" +
+                                       std::to_string(total) + " (" + dep_name + ")");
+                });
+            std::string first_error;
+            bool any_ok = false;
+            for (size_t i = 0; i < to_fetch.size(); ++i) {
+                if (outcomes[i].error.empty()) {
+                    prefetched[fetch_indices[i]] = outcomes[i].source;
+                    lock[to_fetch[i].name] = outcomes[i].locked;
+                    any_ok = true;
+                } else if (first_error.empty()) {
+                    first_error = outcomes[i].error;
+                }
+            }
+            if (any_ok)
+                save_lock(root / "crow.lock", lock);
+            if (!first_error.empty()) {
+                fetch_view.summary({failed_line(fetch_start)});
+                fetch_view.finish(false);
+                throw Error(first_error);
+            }
+            std::string timed = done_line(fetch_start);
+            fetch_view.collapse("[fetch] " + std::to_string(to_fetch.size()) + " dependencies",
+                                "(" + timed.substr(timed.find("in ")));
+        }
+
+        int index = 0;
+        for (size_t dep_i = 0; dep_i < active_deps.size(); ++dep_i) {
+            const Dependency &dep = *active_deps[dep_i];
             ++index;
             bool tty = platform::is_terminal();
             bool color = tty && platform::environment_variable("NO_COLOR").empty();
             TaskView prep(std::cout,
-                          "[" + std::to_string(index) + "/" + std::to_string(manifest.deps.size()) +
+                          "[" + std::to_string(index) + "/" + std::to_string(active_deps.size()) +
                               "] " + dep.name,
                           tty && !verbose, color, platform::terminal_width());
             fs::path source;
@@ -941,6 +993,9 @@ namespace crow {
                                 "': path not found: " + source.string());
                 }
                 resolved_id = path_fingerprint(source);
+            } else if (auto it = prefetched.find(dep_i); it != prefetched.end()) {
+                source = it->second;
+                resolved_id = lock[dep.name].resolved;
             } else {
                 try {
                     prep.line("Fetching...");
@@ -987,7 +1042,7 @@ namespace crow {
                             : (dep.rev.empty() ? lock[dep.name].resolved : dep.rev).substr(0, 10);
                     TaskView view(std::cout, "", false, color, platform::terminal_width());
                     view.collapse("[" + std::to_string(index) + "/" +
-                                      std::to_string(manifest.deps.size()) + "] " + dep.name + " " +
+                                      std::to_string(active_deps.size()) + "] " + dep.name + " " +
                                       version,
                                   "(" + timed.substr(timed.find("in ")));
                 } else if (system == "crow") {
@@ -1001,7 +1056,7 @@ namespace crow {
                     std::string timed = done_line(began);
                     TaskView view(std::cout, "", false, color, platform::terminal_width());
                     view.collapse("[" + std::to_string(index) + "/" +
-                                      std::to_string(manifest.deps.size()) + "] " + dep.name +
+                                      std::to_string(active_deps.size()) + "] " + dep.name +
                                       " path",
                                   "(" + timed.substr(timed.find("in ")));
                 } else {
@@ -1009,7 +1064,7 @@ namespace crow {
                     copy_source_tree(source, work);
                     prep.clear();
                     Steps steps("[build " + std::to_string(index) + "/" +
-                                    std::to_string(manifest.deps.size()) + "] " + dep.name + " (" +
+                                    std::to_string(active_deps.size()) + "] " + dep.name + " (" +
                                     system + ")",
                                 deps / (dep.name + ".log"), verbose);
                     try {
@@ -1030,7 +1085,7 @@ namespace crow {
                                               ? " " + dep.rev.substr(0, 10)
                                               : " " + lock[dep.name].resolved.substr(0, 10);
                     steps.done("[" + std::to_string(index) + "/" +
-                               std::to_string(manifest.deps.size()) + "] " + dep.name + version);
+                               std::to_string(active_deps.size()) + "] " + dep.name + version);
                 }
                 write_file(stamp, chain);
                 if (system != "none")

@@ -1,5 +1,6 @@
 #pragma once
 #include "manifest.hpp"
+#include <functional>
 #include <map>
 
 namespace crow {
@@ -12,6 +13,18 @@ namespace crow {
     Lock load_lock(const std::filesystem::path &file);
     void save_lock(const std::filesystem::path &file, const Lock &lock);
     std::filesystem::path fetch(const Dependency &dep, Lock &lock);
+    bool is_cached(const Dependency &dep, const Lock &lock);
+
+    struct FetchOutcome {
+            std::filesystem::path source;
+            Locked locked;
+            std::string error;
+    };
+
+    std::vector<FetchOutcome> fetch_parallel(
+        const std::vector<Dependency> &deps, const Lock &lock,
+        std::function<void(size_t done, size_t total, const std::string &name)> on_done = {},
+        size_t max_jobs = 0);
     std::string name_from_url(const std::string &url);
     void pick_latest(Dependency &dep);
     void update_lock(const std::filesystem::path &root, const std::string &name);

@@ -171,3 +171,89 @@ TEST_CASE("negated globs, build fields, target, profile, and path dependencies w
     fs::path exe = build_project(app, true);
     CHECK(run({{exe.string()}, {}, {}}, {}) == 21);
 }
+
+TEST_CASE("features toggle defines and optional path dependencies")
+{
+    fs::path root = fs::temp_directory_path() / "crow tests" / ("feat-" + platform::process_id());
+    remove_tree(root);
+
+    fs::path opt = root / "optlib";
+    init_project(opt, "optlib", true);
+    write_file(opt / "include" / "optlib.h", "int opt_val(void);\n");
+    write_file(opt / "src" / "lib.c", "int opt_val(void) { return 10; }\n");
+
+    fs::path app = root / "app";
+    init_project(app, "app", false);
+    write_file(app / "crow.toml",
+               "[package]\nname = \"app\"\ntype = \"bin\"\n"
+               "[dependencies.optlib]\npath = \"../optlib\"\noptional = true\n"
+               "[features]\ndefault = [\"base\"]\nbase = []\nextra = [\"dep:optlib\"]\n"
+               "[feature.base]\ndefines = [\"BASE_VAL=3\"]\n");
+    write_file(app / "src" / "main.c", "#ifdef CROW_FEATURE_EXTRA\n#include <optlib.h>\n#endif\n"
+                                       "int main(void) {\n"
+                                       "  int v = 1;\n"
+                                       "#ifdef BASE_VAL\n  v += BASE_VAL;\n#endif\n"
+                                       "#ifdef CROW_FEATURE_EXTRA\n  v += opt_val();\n#endif\n"
+                                       "  return v;\n}\n");
+
+    fs::path exe_def = build_project(app, BuildOptions{});
+    CHECK(run({{exe_def.string()}, {}, {}}, {}) == 4);
+
+    BuildOptions no_def;
+    no_def.no_default_features = true;
+    fs::path exe_none = build_project(app, no_def);
+    CHECK(run({{exe_none.string()}, {}, {}}, {}) == 1);
+
+    BuildOptions with_extra;
+    with_extra.features = {"extra"};
+    fs::path exe_extra = build_project(app, with_extra);
+    CHECK(run({{exe_extra.string()}, {}, {}}, {}) == 14);
+}
+
+TEST_CASE("multiple bin targets and src/bin auto-discovery build and run")
+{
+    fs::path dir = project("multibin", false);
+    fs::remove(dir / "src" / "main.c");
+    write_file(dir / "crow.toml",
+               "[package]\nname = \"multibin\"\ntype = \"bin\"\n"
+               "[[bin]]\nname = \"first\"\npath = \"src/first.c\"\ndefines = [\"VAL=4\"]\n");
+    write_file(dir / "src" / "helper.c", "int helper(void) { return 3; }\n");
+    write_file(dir / "src" / "first.c",
+               "int helper(void);\nint main(void) { return helper() + VAL; }\n");
+    write_file(dir / "src" / "bin" / "second.c",
+               "int helper(void);\nint main(void) { return helper() + 6; }\n");
+
+    auto bins = list_bins(dir);
+    CHECK(bins == std::vector<std::string>{"first", "second"});
+
+    build_project(dir, BuildOptions{});
+    fs::path first_exe = dir / "target" / "debug" / ("first" + platform::exe_suffix());
+    fs::path second_exe = dir / "target" / "debug" / ("second" + platform::exe_suffix());
+    CHECK(run({{first_exe.string()}, {}, {}}, {}) == 7);
+    CHECK(run({{second_exe.string()}, {}, {}}, {}) == 9);
+
+    BuildOptions only_second;
+    only_second.bin = "second";
+    CHECK(build_project(dir, only_second) == second_exe);
+}
+
+TEST_CASE("mixed C and C++ sources and C++ tests build and run")
+{
+    fs::path dir = project("mixcpp", false);
+    fs::remove(dir / "src" / "main.c");
+    write_file(dir / "crow.toml",
+               "[package]\nname = \"mixcpp\"\ntype = \"bin\"\ncpp-standard = \"c++17\"\n");
+    write_file(dir / "src" / "cpart.c", "int c_val(void) { return 5; }\n");
+    write_file(dir / "src" / "main.cpp",
+               "#include <vector>\nextern \"C\" int c_val(void);\n"
+               "int main() { std::vector<int> v{c_val(), 7}; return v[0] + v[1]; }\n");
+    write_file(
+        dir / "tests" / "test_cpp.cpp",
+        "#include <string>\nextern \"C\" int c_val(void);\n"
+        "int main() { std::string s = \"ok\"; return (s.size() == 2 && c_val() == 5) ? 0 : 1; }\n");
+
+    fs::path exe = build_project(dir, false);
+    CHECK(run({{exe.string()}, {}, {}}, {}) == 12);
+    CHECK(read_file(dir / "compile_commands.json").find("main.cpp") != std::string::npos);
+    CHECK(test_project(dir, false) == 0);
+}

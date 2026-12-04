@@ -39,6 +39,7 @@ namespace crow {
                       text.find("0 warnings") == std::string::npos))
                 code = "33";
             else if (text.rfind("Configuring", 0) == 0 || text.rfind("Compiling ", 0) == 0 ||
+                     text.rfind("Assembling ", 0) == 0 || text.rfind("Generating ", 0) == 0 ||
                      text.rfind("Linking ", 0) == 0 || text.rfind("Archiving ", 0) == 0 ||
                      text.rfind("Command:", 0) == 0 || text.rfind("Log:", 0) == 0 ||
                      text.rfind("(", 0) == 0)
@@ -90,24 +91,51 @@ namespace crow {
             rest = line.substr(used);
         }
         bool object = rest.rfind("Building ", 0) == 0 && rest.find(" object ") != std::string::npos;
-        if (!object && rest.find(" -c ") == std::string::npos)
-            return progress + rest;
-
-        std::istringstream words(rest);
-        for (std::string word; words >> word;) {
-            for (const char *suffix : {".obj", ".o"}) {
-                std::string end = suffix;
-                if (object && word.size() > end.size() &&
-                    word.compare(word.size() - end.size(), end.size(), end) == 0) {
-                    word.resize(word.size() - end.size());
-                    break;
+        if (object || rest.find(" -c ") != std::string::npos) {
+            std::istringstream words(rest);
+            for (std::string word; words >> word;) {
+                for (const char *suffix : {".obj", ".o"}) {
+                    std::string end = suffix;
+                    if (object && word.size() > end.size() &&
+                        word.compare(word.size() - end.size(), end.size(), end) == 0) {
+                        word.resize(word.size() - end.size());
+                        break;
+                    }
+                }
+                for (const char *suffix : {".c", ".cc", ".cpp", ".cxx", ".S", ".asm"}) {
+                    std::string end = suffix;
+                    if (word.size() > end.size() &&
+                        word.compare(word.size() - end.size(), end.size(), end) == 0)
+                        return progress + "Compiling " + word.substr(word.find_last_of("/\\") + 1);
                 }
             }
-            for (const char *suffix : {".c", ".cc", ".cpp", ".S", ".asm"}) {
-                std::string end = suffix;
-                if (word.size() > end.size() &&
-                    word.compare(word.size() - end.size(), end.size(), end) == 0)
-                    return progress + "Compiling " + word.substr(word.find_last_of("/\\") + 1);
+            return progress + rest;
+        }
+
+        size_t first = rest.find_first_not_of(" \t");
+        if (first != std::string::npos) {
+            size_t sp = rest.find_first_of(" \t", first);
+            if (sp != std::string::npos) {
+                std::string tag = rest.substr(first, sp - first);
+                size_t tstart = rest.find_first_not_of(" \t", sp);
+                if (tstart != std::string::npos) {
+                    size_t tend = rest.find_last_not_of(" \t\r");
+                    std::string target = rest.substr(tstart, tend - tstart + 1);
+                    std::string base = target.substr(target.find_last_of("/\\") + 1);
+                    if (tag == "CC" || tag == "CXX" || tag == "HOSTCC" || tag == "HOSTCXX")
+                        return progress + "Compiling " + base;
+                    if (tag == "AS")
+                        return progress + "Assembling " + base;
+                    if (tag == "LD" || tag == "HOSTLD" || tag == "VDSO" || tag == "BZIMAGE")
+                        return progress + "Linking " + base;
+                    if (tag == "AR")
+                        return progress + "Archiving " + base;
+                    if (tag == "GEN" || tag == "WRAP" || tag == "UPD" || tag == "LEX" ||
+                        tag == "YACC" || tag == "SYSHDR" || tag == "SYSTBL" || tag == "MKPIGGY" ||
+                        tag == "XZKERN" || tag == "GZIP" || tag == "OBJCOPY" || tag == "STRIP" ||
+                        tag == "SYNC" || tag == "CHK")
+                        return progress + "Generating " + base;
+                }
             }
         }
         return progress + rest;
@@ -260,6 +288,83 @@ namespace crow {
     }
 
     const std::string &NinjaReport::diagnostics() const
+    {
+        return diagnostics_;
+    }
+
+    CustomReport::CustomReport(TaskView &view) : view_(view)
+    {
+    }
+
+    void CustomReport::feed(const std::string &chunk)
+    {
+        for (char c : chunk) {
+            if (c == '\n') {
+                take(partial_);
+                partial_.clear();
+            } else if (c != '\r') {
+                partial_ += c;
+            }
+        }
+    }
+
+    void CustomReport::flush()
+    {
+        if (!partial_.empty())
+            take(partial_);
+        partial_.clear();
+    }
+
+    void CustomReport::take(std::string line)
+    {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.empty())
+            return;
+        if ((line.rfind("make[", 0) == 0 || line.rfind("make:", 0) == 0) &&
+            (line.find("Entering directory") != std::string::npos ||
+             line.find("Leaving directory") != std::string::npos))
+            return;
+        if (line[0] == '#' || line.rfind("Using .config", 0) == 0 ||
+            line.rfind("Merging ", 0) == 0 || line.rfind("Value of CONFIG_", 0) == 0 ||
+            line.rfind("Previous value:", 0) == 0 || line.rfind("New value:", 0) == 0 ||
+            line.find(": note:") != std::string::npos ||
+            (line.size() > 11 && line[0] >= '0' && line[0] <= '9' &&
+             line.find(" generated.") != std::string::npos))
+            return;
+        if (line.find("error:") != std::string::npos || line.find("FAILED:") != std::string::npos) {
+            ++errors_;
+            diagnostics_ += line + "\n";
+            return;
+        }
+        if (line.find("warning:") != std::string::npos) {
+            ++warnings_;
+            diagnostics_ += line + "\n";
+            return;
+        }
+        std::string styled = restyle(line);
+        if (styled.rfind("Compiling ", 0) == 0 || styled.rfind("Assembling ", 0) == 0)
+            ++units_;
+        if (styled != line || line[0] != ' ')
+            view_.line(styled);
+    }
+
+    int CustomReport::units() const
+    {
+        return units_;
+    }
+
+    int CustomReport::warnings() const
+    {
+        return warnings_;
+    }
+
+    int CustomReport::errors() const
+    {
+        return errors_;
+    }
+
+    const std::string &CustomReport::diagnostics() const
     {
         return diagnostics_;
     }

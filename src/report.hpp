@@ -60,4 +60,25 @@ namespace crow {
             bool command_next_ = false;
     };
 
+    class CustomReport {
+        public:
+            explicit CustomReport(TaskView &view);
+            void feed(const std::string &chunk);
+            void flush();
+            int units() const;
+            int warnings() const;
+            int errors() const;
+            const std::string &diagnostics() const;
+
+        private:
+            void take(std::string line);
+
+            TaskView &view_;
+            std::string partial_;
+            std::string diagnostics_;
+            int units_ = 0;
+            int warnings_ = 0;
+            int errors_ = 0;
+    };
+
 }

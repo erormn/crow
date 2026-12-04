@@ -3,9 +3,12 @@
 #include "process.hpp"
 #include "util.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
+#include <mutex>
 #include <sstream>
+#include <thread>
 #include <toml++/toml.hpp>
 
 namespace crow {
@@ -178,9 +181,81 @@ namespace crow {
         if (failed && !fs::exists(done))
             throw Error(what + " failed: " + failed.message());
         remove_tree(partial);
-        fs::remove(log);
+        std::error_code ec_log;
+        fs::remove(log, ec_log);
         lock[dep.name] = {source, ref, resolved};
         return done;
+    }
+
+    bool is_cached(const Dependency &dep, const Lock &lock)
+    {
+        if (!dep.path.empty())
+            return true;
+        bool is_git = !dep.git.empty();
+        std::string source = is_git ? dep.git : dep.url;
+        std::string ref = is_git ? (dep.tag.empty() ? dep.rev : dep.tag) : dep.sha256;
+        std::string wanted;
+        auto entry = lock.find(dep.name);
+        if (entry != lock.end() && entry->second.source == source && entry->second.ref == ref)
+            wanted = entry->second.resolved;
+        if (!is_git) {
+            wanted = dep.sha256;
+            std::transform(wanted.begin(), wanted.end(), wanted.begin(),
+                           [](unsigned char c) { return (char)std::tolower(c); });
+        }
+        return !wanted.empty() && fs::exists(platform::cache_dir() / (dep.name + "-" + wanted));
+    }
+
+    std::vector<FetchOutcome>
+    fetch_parallel(const std::vector<Dependency> &deps, const Lock &lock,
+                   std::function<void(size_t done, size_t total, const std::string &name)> on_done,
+                   size_t max_jobs)
+    {
+        std::vector<FetchOutcome> outcomes(deps.size());
+        if (deps.empty())
+            return outcomes;
+
+        fs::create_directories(platform::cache_dir());
+        size_t hw = std::thread::hardware_concurrency();
+        size_t workers = std::min(
+            deps.size(), max_jobs ? max_jobs : std::max<size_t>(2, std::min<size_t>(8, hw)));
+        std::atomic<size_t> next{0};
+        std::atomic<size_t> completed{0};
+        std::mutex cb_mu;
+
+        auto work = [&]() {
+            while (true) {
+                size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= deps.size())
+                    break;
+                Lock local;
+                if (auto it = lock.find(deps[i].name); it != lock.end())
+                    local[deps[i].name] = it->second;
+                try {
+                    outcomes[i].source = fetch(deps[i], local);
+                    outcomes[i].locked = local[deps[i].name];
+                } catch (const std::exception &e) {
+                    outcomes[i].error = e.what();
+                }
+                size_t done = completed.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (on_done) {
+                    std::lock_guard<std::mutex> guard(cb_mu);
+                    on_done(done, deps.size(), deps[i].name);
+                }
+            }
+        };
+
+        if (workers <= 1) {
+            work();
+        } else {
+            std::vector<std::thread> pool;
+            pool.reserve(workers);
+            for (size_t w = 0; w < workers; ++w)
+                pool.emplace_back(work);
+            for (auto &t : pool)
+                t.join();
+        }
+        return outcomes;
     }
 
     std::string name_from_url(const std::string &url)
@@ -248,15 +323,34 @@ namespace crow {
         Manifest m = load_manifest(root / "crow.toml");
         Lock lock = load_lock(root / "crow.lock");
         bool found = name.empty();
+        std::vector<Dependency> to_update;
         for (const auto &dep : m.deps) {
             if (!name.empty() && dep.name != name)
                 continue;
             found = true;
+            if (!dep.path.empty())
+                continue;
             lock.erase(dep.name);
-            fetch(dep, lock);
+            to_update.push_back(dep);
         }
         if (!found)
             throw Error("no dependency named '" + name + "'");
+        if (to_update.size() == 1) {
+            fetch(to_update[0], lock);
+        } else if (to_update.size() >= 2) {
+            auto outcomes = fetch_parallel(to_update, Lock{});
+            std::string first_error;
+            for (size_t i = 0; i < to_update.size(); ++i) {
+                if (outcomes[i].error.empty())
+                    lock[to_update[i].name] = outcomes[i].locked;
+                else if (first_error.empty())
+                    first_error = outcomes[i].error;
+            }
+            if (!first_error.empty()) {
+                save_lock(root / "crow.lock", lock);
+                throw Error(first_error);
+            }
+        }
         save_lock(root / "crow.lock", lock);
     }
 

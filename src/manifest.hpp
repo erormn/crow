@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -9,13 +10,20 @@ namespace crow {
             std::string name, git, tag, rev, url, sha256, path, build_system, preset,
                 install_component, generator;
             std::vector<std::string> configure_args, build_args, libs, include_dirs;
+            bool optional = false, enabled = true;
     };
 
     struct BuildConfig {
-            std::string cc, linker_script, output, toolchain_file, target_triple, cross_file,
+            std::string cc, cxx, linker_script, output, toolchain_file, target_triple, cross_file,
                 native_file;
-            std::vector<std::string> sources, include_dirs, defines, libs, cflags, ldflags, command,
-                pre_build, post_build;
+            std::vector<std::string> sources, include_dirs, defines, libs, cflags, cxxflags,
+                ldflags, command, pre_build, post_build;
+    };
+
+    struct BinTarget {
+            std::string name, path;
+            std::vector<std::string> sources, include_dirs, defines, libs, cflags, cxxflags,
+                ldflags;
     };
 
     struct ProfileConfig {
@@ -26,13 +34,19 @@ namespace crow {
     };
 
     struct Manifest {
-            std::string name, type = "bin", c_standard = "c17";
+            std::string name, type = "bin", c_standard = "c17", cpp_standard = "c++17";
             BuildConfig build;
             ProfileConfig debug_profile, release_profile;
             std::vector<Dependency> deps;
+            std::vector<BinTarget> bins;
+            std::map<std::string, std::vector<std::string>> features;
+            std::map<std::string, BuildConfig> feature_builds;
+            std::vector<std::string> active_features;
     };
 
     Manifest load_manifest(const std::filesystem::path &file);
+    Manifest resolve_features(const Manifest &manifest, const std::vector<std::string> &requested,
+                              bool no_default_features = false, bool all_features = false);
     void add_dependency(const std::filesystem::path &file, const Dependency &dep);
     void remove_dependency(const std::filesystem::path &file, const std::string &name);
 

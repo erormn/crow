@@ -2,6 +2,8 @@
 #include "platform/platform.hpp"
 #include "util.hpp"
 #include <algorithm>
+#include <cctype>
+#include <set>
 #include <sstream>
 #include <toml++/toml.hpp>
 
@@ -70,6 +72,14 @@ namespace crow {
             d.build_args = list_of(t, "build-args");
             d.libs = list_of(t, "libs");
             d.include_dirs = list_of(t, "include-dirs");
+            if (const toml::node *opt = t.get("optional")) {
+                if (auto b = opt->value<bool>()) {
+                    d.optional = *b;
+                    d.enabled = !*b;
+                } else {
+                    fail("'optional' must be a boolean");
+                }
+            }
             int sources_count =
                 (!d.git.empty() ? 1 : 0) + (!d.url.empty() ? 1 : 0) + (!d.path.empty() ? 1 : 0);
             if (sources_count != 1)
@@ -94,6 +104,81 @@ namespace crow {
             return out.str();
         }
 
+        void merge_build_table(BuildConfig &dst, const toml::table &t)
+        {
+            if (auto v = text_of(t, "cc"); !v.empty())
+                dst.cc = v;
+            if (auto v = text_of(t, "cxx"); !v.empty())
+                dst.cxx = v;
+            if (auto v = text_of(t, "linker-script"); !v.empty())
+                dst.linker_script = v;
+            if (auto v = text_of(t, "output"); !v.empty())
+                dst.output = v;
+            if (auto v = text_of(t, "toolchain-file"); !v.empty())
+                dst.toolchain_file = v;
+            if (auto v = text_of(t, "target"); !v.empty())
+                dst.target_triple = v;
+            if (auto v = text_of(t, "cross-file"); !v.empty())
+                dst.cross_file = v;
+            if (auto v = text_of(t, "native-file"); !v.empty())
+                dst.native_file = v;
+            auto append = [&](std::vector<std::string> &out, const char *key) {
+                auto items = list_of(t, key);
+                out.insert(out.end(), items.begin(), items.end());
+            };
+            append(dst.sources, "sources");
+            append(dst.include_dirs, "include-dirs");
+            append(dst.defines, "defines");
+            append(dst.libs, "libs");
+            append(dst.cflags, "cflags");
+            append(dst.cxxflags, "cxxflags");
+            append(dst.ldflags, "ldflags");
+            append(dst.command, "command");
+            append(dst.pre_build, "pre-build");
+            append(dst.post_build, "post-build");
+        }
+
+        void merge_build_config(BuildConfig &dst, const BuildConfig &src)
+        {
+            if (!src.cc.empty())
+                dst.cc = src.cc;
+            if (!src.cxx.empty())
+                dst.cxx = src.cxx;
+            if (!src.linker_script.empty())
+                dst.linker_script = src.linker_script;
+            if (!src.output.empty())
+                dst.output = src.output;
+            if (!src.toolchain_file.empty())
+                dst.toolchain_file = src.toolchain_file;
+            if (!src.target_triple.empty())
+                dst.target_triple = src.target_triple;
+            if (!src.cross_file.empty())
+                dst.cross_file = src.cross_file;
+            if (!src.native_file.empty())
+                dst.native_file = src.native_file;
+            auto append = [](std::vector<std::string> &out, const std::vector<std::string> &in) {
+                out.insert(out.end(), in.begin(), in.end());
+            };
+            append(dst.sources, src.sources);
+            append(dst.include_dirs, src.include_dirs);
+            append(dst.defines, src.defines);
+            append(dst.libs, src.libs);
+            append(dst.cflags, src.cflags);
+            append(dst.cxxflags, src.cxxflags);
+            append(dst.ldflags, src.ldflags);
+            append(dst.command, src.command);
+            append(dst.pre_build, src.pre_build);
+            append(dst.post_build, src.post_build);
+        }
+
+        std::string feature_macro(const std::string &name)
+        {
+            std::string out = "CROW_FEATURE_";
+            for (unsigned char c : name)
+                out += std::isalnum(c) ? static_cast<char>(std::toupper(c)) : '_';
+            return out + "=1";
+        }
+
     }
 
     Manifest load_manifest(const fs::path &file)
@@ -107,46 +192,18 @@ namespace crow {
         m.name = text_of(*package, "name");
         m.type = text_of(*package, "type", "bin");
         m.c_standard = text_of(*package, "c-standard", "c17");
+        m.cpp_standard = text_of(*package, "cpp-standard", "c++17");
         if (!valid_name(m.name))
             throw Error(file.string() + ": invalid package name");
         if (m.type != "bin" && m.type != "lib" && m.type != "static" && m.type != "shared" &&
             m.type != "custom")
             throw Error(file.string() + ": 'type' must be bin, lib, static, shared or custom");
 
-        auto merge_build = [&](const toml::table &t) {
-            if (auto v = text_of(t, "cc"); !v.empty())
-                m.build.cc = v;
-            if (auto v = text_of(t, "linker-script"); !v.empty())
-                m.build.linker_script = v;
-            if (auto v = text_of(t, "output"); !v.empty())
-                m.build.output = v;
-            if (auto v = text_of(t, "toolchain-file"); !v.empty())
-                m.build.toolchain_file = v;
-            if (auto v = text_of(t, "target"); !v.empty())
-                m.build.target_triple = v;
-            if (auto v = text_of(t, "cross-file"); !v.empty())
-                m.build.cross_file = v;
-            if (auto v = text_of(t, "native-file"); !v.empty())
-                m.build.native_file = v;
-            auto append = [&](std::vector<std::string> &dst, const char *key) {
-                auto items = list_of(t, key);
-                dst.insert(dst.end(), items.begin(), items.end());
-            };
-            append(m.build.sources, "sources");
-            append(m.build.include_dirs, "include-dirs");
-            append(m.build.defines, "defines");
-            append(m.build.libs, "libs");
-            append(m.build.cflags, "cflags");
-            append(m.build.ldflags, "ldflags");
-            append(m.build.command, "command");
-            append(m.build.pre_build, "pre-build");
-            append(m.build.post_build, "post-build");
-        };
         if (const toml::table *build = root["build"].as_table())
-            merge_build(*build);
+            merge_build_table(m.build, *build);
         if (const toml::table *target = root["target"].as_table())
             if (const toml::table *os = (*target)[platform::os_name()].as_table())
-                merge_build(*os);
+                merge_build_table(m.build, *os);
 
         auto parse_profile = [&](const char *name, ProfileConfig &p) {
             const toml::table *profiles = root["profile"].as_table();
@@ -190,7 +247,157 @@ namespace crow {
             for (auto &entry : found)
                 m.deps.push_back(std::move(entry.second));
         }
+
+        if (const toml::node *bins_node = root.get("bin")) {
+            const toml::array *arr = bins_node->as_array();
+            if (!arr || !arr->is_array_of_tables())
+                throw Error(file.string() + ": [[bin]] must be an array of tables");
+            std::set<std::string> seen_bins;
+            for (const auto &item : *arr) {
+                const toml::table *t = item.as_table();
+                BinTarget bin;
+                bin.name = text_of(*t, "name");
+                if (!valid_name(bin.name))
+                    throw Error(file.string() + ": [[bin]] has invalid name '" + bin.name + "'");
+                if (!seen_bins.insert(bin.name).second)
+                    throw Error(file.string() + ": duplicate [[bin]] name '" + bin.name + "'");
+                bin.path = text_of(*t, "path");
+                bin.sources = list_of(*t, "sources");
+                bin.include_dirs = list_of(*t, "include-dirs");
+                bin.defines = list_of(*t, "defines");
+                bin.libs = list_of(*t, "libs");
+                bin.cflags = list_of(*t, "cflags");
+                bin.cxxflags = list_of(*t, "cxxflags");
+                bin.ldflags = list_of(*t, "ldflags");
+                if (bin.path.empty() && bin.sources.empty())
+                    bin.path = "src/bin/" + bin.name + ".c";
+                m.bins.push_back(std::move(bin));
+            }
+        }
+
+        if (const toml::node *feat_node = root.get("features")) {
+            const toml::table *feats = feat_node->as_table();
+            if (!feats)
+                throw Error(file.string() + ": [features] must be a table");
+            for (const auto &[key, node] : *feats) {
+                std::string fname(key.str());
+                if (!valid_name(fname))
+                    throw Error(file.string() + ": invalid feature name '" + fname + "'");
+                const toml::array *arr = node.as_array();
+                if (!arr)
+                    throw Error("feature '" + fname + "' must be an array of strings");
+                std::vector<std::string> items;
+                for (const auto &entry : *arr) {
+                    auto val = entry.value<std::string>();
+                    if (!val)
+                        throw Error("feature '" + fname + "' must be an array of strings");
+                    items.push_back(*val);
+                }
+                m.features[fname] = std::move(items);
+            }
+        }
+
+        if (const toml::node *fbuild_node = root.get("feature")) {
+            const toml::table *fbuilds = fbuild_node->as_table();
+            if (!fbuilds)
+                throw Error(file.string() + ": [feature] must be a table");
+            for (const auto &[key, node] : *fbuilds) {
+                std::string fname(key.str());
+                if (!m.features.count(fname))
+                    throw Error(file.string() + ": unknown feature '" + fname + "' in [feature." +
+                                fname + "]");
+                const toml::table *t = node.as_table();
+                if (!t)
+                    throw Error("[feature." + fname + "] must be a table");
+                merge_build_table(m.feature_builds[fname], *t);
+            }
+        }
+
+        std::set<std::string> optional_deps;
+        for (const auto &dep : m.deps)
+            if (dep.optional)
+                optional_deps.insert(dep.name);
+        for (const auto &[fname, items] : m.features) {
+            for (const auto &item : items) {
+                if (item.rfind("dep:", 0) == 0) {
+                    std::string dep_name = item.substr(4);
+                    if (!optional_deps.count(dep_name))
+                        throw Error("feature '" + fname +
+                                    "' references unknown optional dependency '" + dep_name + "'");
+                } else if (!m.features.count(item) && !optional_deps.count(item)) {
+                    throw Error("feature '" + fname +
+                                "' references unknown feature or optional dependency '" + item +
+                                "'");
+                }
+            }
+        }
         return m;
+    }
+
+    Manifest resolve_features(const Manifest &manifest, const std::vector<std::string> &requested,
+                              bool no_default_features, bool all_features)
+    {
+        Manifest out = manifest;
+        out.active_features.clear();
+
+        std::set<std::string> optional_deps;
+        for (const auto &dep : out.deps)
+            if (dep.optional)
+                optional_deps.insert(dep.name);
+
+        std::vector<std::string> queue;
+        std::set<std::string> active;
+        std::set<std::string> enabled_deps;
+
+        if (!no_default_features && out.features.count("default"))
+            queue.push_back("default");
+        if (all_features) {
+            for (const auto &[fname, _] : out.features)
+                queue.push_back(fname);
+            for (const auto &dname : optional_deps)
+                enabled_deps.insert(dname);
+        }
+        for (const auto &req : requested) {
+            if (req.empty())
+                continue;
+            if (out.features.count(req)) {
+                queue.push_back(req);
+            } else if (optional_deps.count(req)) {
+                enabled_deps.insert(req);
+                active.insert(req);
+            } else {
+                throw Error("unknown feature '" + req + "'");
+            }
+        }
+
+        while (!queue.empty()) {
+            std::string f = std::move(queue.back());
+            queue.pop_back();
+            if (!active.insert(f).second)
+                continue;
+            auto it = out.features.find(f);
+            if (it == out.features.end())
+                continue;
+            for (const auto &item : it->second) {
+                if (item.rfind("dep:", 0) == 0)
+                    enabled_deps.insert(item.substr(4));
+                else if (out.features.count(item))
+                    queue.push_back(item);
+                else if (optional_deps.count(item))
+                    enabled_deps.insert(item);
+            }
+        }
+
+        for (auto &dep : out.deps)
+            dep.enabled = !dep.optional || enabled_deps.count(dep.name) > 0;
+
+        for (const auto &f : active) {
+            out.active_features.push_back(f);
+            out.build.defines.push_back(feature_macro(f));
+            if (auto it = out.feature_builds.find(f); it != out.feature_builds.end())
+                merge_build_config(out.build, it->second);
+        }
+        return out;
     }
 
     void add_dependency(const fs::path &file, const Dependency &dep)

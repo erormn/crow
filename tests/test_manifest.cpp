@@ -1,6 +1,7 @@
 #include "manifest.hpp"
 #include "platform/platform.hpp"
 #include "util.hpp"
+#include <algorithm>
 #include <doctest/doctest.h>
 
 using namespace crow;
@@ -120,4 +121,52 @@ TEST_CASE("generator, target, cross-file, and native-file are parsed")
     CHECK(m.build.native_file == "native.ini");
     REQUIRE(m.deps.size() == 1);
     CHECK(m.deps[0].generator == "Unix Makefiles");
+}
+
+TEST_CASE("features, optional deps, bin targets, and C++ fields are parsed and resolved")
+{
+    Manifest m = load_manifest(
+        manifest_with("cpp-standard = \"c++20\"\n"
+                      "[build]\ncxx = \"clang++\"\ncxxflags = [\"-fno-rtti\"]\n"
+                      "[[bin]]\nname = \"cli\"\npath = \"src/cli.c\"\ndefines = [\"CLI=1\"]\n"
+                      "[[bin]]\nname = \"tool\"\n"
+                      "[dependencies.optlib]\npath = \"../optlib\"\noptional = true\n"
+                      "[features]\ndefault = [\"fast\"]\nfast = [\"core\"]\ncore = []\n"
+                      "extra = [\"dep:optlib\"]\ncycle_a = [\"cycle_b\"]\ncycle_b = [\"cycle_a\"]\n"
+                      "[feature.fast]\ndefines = [\"FAST_MODE=1\"]\n"));
+
+    CHECK(m.cpp_standard == "c++20");
+    CHECK(m.build.cxx == "clang++");
+    CHECK(m.build.cxxflags == std::vector<std::string>{"-fno-rtti"});
+    REQUIRE(m.bins.size() == 2);
+    CHECK(m.bins[0].name == "cli");
+    CHECK(m.bins[0].path == "src/cli.c");
+    CHECK(m.bins[1].path == "src/bin/tool.c");
+    REQUIRE(m.deps.size() == 1);
+    CHECK(m.deps[0].optional == true);
+    CHECK(m.deps[0].enabled == false);
+
+    Manifest def = resolve_features(m, {});
+    CHECK(def.deps[0].enabled == false);
+    CHECK(std::find(def.build.defines.begin(), def.build.defines.end(), "CROW_FEATURE_DEFAULT=1") !=
+          def.build.defines.end());
+    CHECK(std::find(def.build.defines.begin(), def.build.defines.end(), "CROW_FEATURE_FAST=1") !=
+          def.build.defines.end());
+    CHECK(std::find(def.build.defines.begin(), def.build.defines.end(), "CROW_FEATURE_CORE=1") !=
+          def.build.defines.end());
+    CHECK(std::find(def.build.defines.begin(), def.build.defines.end(), "FAST_MODE=1") !=
+          def.build.defines.end());
+
+    Manifest no_def = resolve_features(m, {"extra"}, true, false);
+    CHECK(no_def.deps[0].enabled == true);
+    CHECK(std::find(no_def.build.defines.begin(), no_def.build.defines.end(),
+                    "CROW_FEATURE_FAST=1") == no_def.build.defines.end());
+
+    Manifest all = resolve_features(m, {}, true, true);
+    CHECK(all.deps[0].enabled == true);
+    CHECK(std::find(all.build.defines.begin(), all.build.defines.end(), "CROW_FEATURE_CYCLE_A=1") !=
+          all.build.defines.end());
+
+    CHECK_THROWS_AS(resolve_features(m, {"missing"}), Error);
+    CHECK_THROWS_AS(load_manifest(manifest_with("[features]\nbad = [\"nope\"]\n")), Error);
 }

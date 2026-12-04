@@ -342,6 +342,11 @@ namespace crow {
             return "clang";
         }
 
+        std::string default_cxx_compiler()
+        {
+            return "clang++";
+        }
+
         std::string archiver()
         {
             return "llvm-ar";
@@ -385,35 +390,39 @@ namespace crow {
             if (cmd.argv.empty())
                 throw Error("empty command");
 
-            SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+            static std::mutex spawn_mu;
             HANDLE read = nullptr, write = nullptr;
-            STARTUPINFOW si{};
-            si.cb = sizeof si;
-            if (sink) {
-                if (!CreatePipe(&read, &write, &sa, 0))
-                    throw Error("cannot create a pipe");
-                SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
-                si.dwFlags = STARTF_USESTDHANDLES;
-                si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-                si.hStdOutput = write;
-                si.hStdError = merge_stderr ? write : GetStdHandle(STD_ERROR_HANDLE);
-            }
-
-            std::wstring line = widen(command_line(cmd));
-            std::wstring env = environment(cmd.env);
-            std::wstring cwd = cmd.cwd.wstring();
             PROCESS_INFORMATION pi{};
-            BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
-                                          CREATE_UNICODE_ENVIRONMENT, env.data(),
-                                          cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
-            if (write)
-                CloseHandle(write);
-            if (!started) {
-                if (read)
-                    CloseHandle(read);
-                if (sink)
-                    *sink << "cannot start " << cmd.argv[0] << "\n";
-                return 127;
+            {
+                std::lock_guard<std::mutex> lock(spawn_mu);
+                SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+                STARTUPINFOW si{};
+                si.cb = sizeof si;
+                if (sink) {
+                    if (!CreatePipe(&read, &write, &sa, 0))
+                        throw Error("cannot create a pipe");
+                    SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
+                    si.dwFlags = STARTF_USESTDHANDLES;
+                    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+                    si.hStdOutput = write;
+                    si.hStdError = merge_stderr ? write : GetStdHandle(STD_ERROR_HANDLE);
+                }
+
+                std::wstring line = widen(command_line(cmd));
+                std::wstring env = environment(cmd.env);
+                std::wstring cwd = cmd.cwd.wstring();
+                BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
+                                              CREATE_UNICODE_ENVIRONMENT, env.data(),
+                                              cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
+                if (write)
+                    CloseHandle(write);
+                if (!started) {
+                    if (read)
+                        CloseHandle(read);
+                    if (sink)
+                        *sink << "cannot start " << cmd.argv[0] << "\n";
+                    return 127;
+                }
             }
 
             if (sink) {

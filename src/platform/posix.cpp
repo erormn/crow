@@ -150,6 +150,11 @@ namespace crow {
             return "cc";
         }
 
+        std::string default_cxx_compiler()
+        {
+            return "c++";
+        }
+
         std::string archiver()
         {
             return "ar";
@@ -347,17 +352,31 @@ namespace crow {
             if (cmd.argv.empty())
                 throw Error("empty command");
 
-            int pipefd[2] = {-1, -1};
-            if (sink && pipe(pipefd) != 0)
-                throw Error("cannot create a pipe");
+            std::vector<char *> argv;
+            argv.reserve(cmd.argv.size() + 1);
+            for (const auto &a : cmd.argv)
+                argv.push_back(const_cast<char *>(a.c_str()));
+            argv.push_back(nullptr);
 
-            pid_t pid = fork();
-            if (pid < 0) {
+            static std::mutex spawn_mu;
+            int pipefd[2] = {-1, -1};
+            pid_t pid = -1;
+            {
+                std::lock_guard<std::mutex> lock(spawn_mu);
                 if (sink) {
-                    close(pipefd[0]);
-                    close(pipefd[1]);
+                    if (pipe(pipefd) != 0)
+                        throw Error("cannot create a pipe");
+                    fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
+                    fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
                 }
-                throw Error("cannot fork");
+                pid = fork();
+                if (pid < 0) {
+                    if (sink) {
+                        close(pipefd[0]);
+                        close(pipefd[1]);
+                    }
+                    throw Error("cannot fork");
+                }
             }
 
             if (pid == 0) {
@@ -376,11 +395,6 @@ namespace crow {
                     else
                         setenv(k.c_str(), v.c_str(), 1);
                 }
-                std::vector<char *> argv;
-                argv.reserve(cmd.argv.size() + 1);
-                for (const auto &a : cmd.argv)
-                    argv.push_back(const_cast<char *>(a.c_str()));
-                argv.push_back(nullptr);
                 execvp(argv[0], argv.data());
                 _exit(127);
             }
