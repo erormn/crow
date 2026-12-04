@@ -1,0 +1,55 @@
+# Crow
+
+A package manager and build tool for C.
+
+## Prerequisites
+
+- **LLVM** (`clang`, `clang-cl`, `lld-link`, `llvm-ar`, `llvm-lib`, `llvm-ranlib`)
+- **CMake** (3.24+) and **Ninja**
+- **Git**
+- **MSYS2** (`C:\msys64` or `%CROW_MSYS2%`) for Make and Autotools dependencies
+- **Meson** (optional, for Meson dependencies)
+
+## Quickstart
+
+```sh
+crow init hello
+cd hello
+crow add https://github.com/madler/zlib
+crow build
+crow run
+```
+
+## `crow.toml`
+
+```toml
+[package]
+name = "hello"
+type = "bin"            # or "lib" (static)
+c-standard = "c17"
+
+[dependencies.zlib]
+git = "https://github.com/madler/zlib"
+tag = "v1.3.1"
+# optional overrides:
+# build-system = "cmake"        # cmake | meson | autotools | make | sources | none
+# configure-args = []
+# build-args = []
+# libs = ["z"]
+# include-dirs = ["include"]
+```
+
+## Supported Dependency Build Systems
+
+- **CMake:** Out-of-source Ninja builds, `clang-cl`, static library preference (`BUILD_STATIC_LIBS=ON`, `*_SHARED`/`*_STATIC` pairs), automatic disabling of tests/examples/docs/missing optional packages, `codemodel-v2` File API link order & defines, and build-tree harvesting if `install` is missing.
+- **Meson:** Static builds with `introspect --buildoptions` auto-disabling of extras.
+- **Autotools & Make:** Parallel builds (`-j`), debug/release `CFLAGS`/`CXXFLAGS`, `PKG_CONFIG_PATH`, and build-tree/source fallbacks.
+- **Zero-build-system C sources (`sources`) & Header-only (`none`):** Direct Ninja compilation of `.c` files (skipping `main()`) or header installation.
+
+## Building & Testing Crow
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+cmake --build build
+ctest --test-dir build --output-on-failure -j
+```
