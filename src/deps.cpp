@@ -62,39 +62,43 @@ namespace crow {
                                 "\n  Log: " + log_path_.string());
                 }
 
+                void phase(Phase next)
+                {
+                    report_.phase(next);
+                }
+
+                void configured()
+                {
+                    report_.configured();
+                }
+
                 void done()
                 {
-                    view_.summary({std::to_string(lines_) + " lines of output, " +
-                                       std::to_string(warnings_) + " warnings",
-                                   done_line(start_), "Log: " + log_path_.string()});
+                    report_.finish(
+                        log_path_.lexically_proximate(fs::current_path()).generic_string());
                     view_.finish(true);
                 }
 
             private:
                 void take(const std::string &line)
                 {
-                    ++lines_;
-                    if (line.find("warning:") != std::string::npos)
-                        ++warnings_;
-                    if ((error_lines_ > 0 || line.find("error") != std::string::npos ||
+                    if ((error_lines_ > 0 || line.find("error:") != std::string::npos ||
                          line.find("Error") != std::string::npos) &&
                         error_lines_ < 8) {
                         error_ += line + "\n";
                         ++error_lines_;
                     }
-                    view_.line(line);
+                    report_.take(line);
                 }
 
                 fs::path log_path_;
                 std::ofstream log_;
                 bool verbose_;
-                std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
                 bool tty_;
                 TaskView view_;
                 std::string error_;
                 int error_lines_ = 0;
-                int lines_ = 0;
-                int warnings_ = 0;
+                DepReport report_{view_};
         };
 
         void build_one(const Dependency &dep, const std::string &system, const fs::path &work,
@@ -125,13 +129,17 @@ namespace crow {
                     {},
                     {}};
                 add(configure, dep.configure_args);
+                steps.phase(Phase::configure);
                 steps.run(configure, what + " (configure)");
+                steps.configured();
+                steps.phase(Phase::build);
                 Command compile{{"cmake", "--build", build}, {}, {}};
                 if (!dep.build_args.empty()) {
                     compile.argv.push_back("--");
                     add(compile, dep.build_args);
                 }
                 steps.run(compile, what);
+                steps.phase(Phase::install);
                 steps.run({{"cmake", "--install", build}, {}, {}}, what + " (install)");
                 return;
             }
@@ -156,7 +164,10 @@ namespace crow {
                                   env};
                 add(configure, tools);
                 add(configure, dep.configure_args);
+                steps.phase(Phase::configure);
                 steps.run(configure, what + " (configure)");
+                steps.configured();
+                steps.phase(Phase::build);
             }
 
             Command make{{platform::unix_tool("make")}, work, env};
@@ -167,6 +178,7 @@ namespace crow {
             Command install = make;
             add(make, dep.build_args);
             steps.run(make, what);
+            steps.phase(Phase::install);
             add(install, {"install", "PREFIX=" + to});
             add(install, dep.build_args);
             steps.run(install, what + " (install; set build-args if this Makefile differs)");

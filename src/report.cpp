@@ -1,5 +1,7 @@
 #include "report.hpp"
 #include <cstdio>
+#include <sstream>
+#include <vector>
 
 namespace crow {
 
@@ -40,6 +42,119 @@ namespace crow {
     std::string failed_line(std::chrono::steady_clock::time_point start)
     {
         return timed("Failed", start);
+    }
+
+    std::string counted(int count, const std::string &word)
+    {
+        return std::to_string(count) + " " + word + (count == 1 ? "" : "s");
+    }
+
+    std::string restyle(const std::string &line)
+    {
+        std::string progress, rest = line;
+        int current = 0, total = 0, used = 0;
+        if (std::sscanf(line.c_str(), "[%d/%d] %n", &current, &total, &used) == 2 && used > 0) {
+            progress = "(" + std::to_string(current) + "/" + std::to_string(total) + ") ";
+            rest = line.substr(used);
+        }
+        bool object = rest.rfind("Building ", 0) == 0 && rest.find(" object ") != std::string::npos;
+        if (!object && rest.find(" -c ") == std::string::npos)
+            return progress + rest;
+
+        std::istringstream words(rest);
+        for (std::string word; words >> word;) {
+            for (const char *suffix : {".obj", ".o"}) {
+                std::string end = suffix;
+                if (object && word.size() > end.size() &&
+                    word.compare(word.size() - end.size(), end.size(), end) == 0) {
+                    word.resize(word.size() - end.size());
+                    break;
+                }
+            }
+            for (const char *suffix : {".c", ".cc", ".cpp", ".S", ".asm"}) {
+                std::string end = suffix;
+                if (word.size() > end.size() &&
+                    word.compare(word.size() - end.size(), end.size(), end) == 0)
+                    return progress + "Building unit " + word.substr(word.find_last_of("/\\") + 1);
+            }
+        }
+        return progress + rest;
+    }
+
+    DepReport::DepReport(TaskView &view) : view_(view)
+    {
+    }
+
+    void DepReport::phase(Phase next)
+    {
+        phase_ = next;
+    }
+
+    void DepReport::take(const std::string &raw)
+    {
+        std::string line = raw;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.find("warning:") != std::string::npos) {
+            ++warnings_;
+            return;
+        }
+        if (phase_ == Phase::install || line.empty())
+            return;
+        if (phase_ == Phase::configure) {
+            if (line.rfind("-- ", 0) != 0 && line.rfind("checking ", 0) != 0)
+                return;
+            if (line.rfind("-- Configuring", 0) == 0 || line.rfind("-- Generating", 0) == 0 ||
+                line.rfind("-- Build files", 0) == 0)
+                return;
+            std::string status = "Configuring... (" + counted(++checks_, "check") + ")";
+            if (checking_)
+                view_.replace(status);
+            else
+                view_.line(status);
+            checking_ = true;
+            return;
+        }
+        bool context = line[0] == ' ' || line.find(" generated.") != std::string::npos ||
+                       line.find(": note:") != std::string::npos;
+        if (context)
+            return;
+        std::string styled = restyle(line);
+        if (styled.find("Building unit ") != std::string::npos)
+            ++units_;
+        if (styled[0] == '(')
+            total_ = styled.substr(styled.find('/') + 1, styled.find(')') - styled.find('/') - 1);
+        view_.line(styled);
+    }
+
+    void DepReport::configured()
+    {
+        std::string timed = done_line(start_);
+        configured_ =
+            "Configured (" + counted(checks_, "check") + ", " + timed.substr(timed.find("in "));
+        if (checking_)
+            view_.replace(configured_);
+        else
+            view_.line(configured_);
+        checking_ = false;
+    }
+
+    void DepReport::finish(const std::string &log)
+    {
+        std::vector<std::string> lines;
+        if (!configured_.empty())
+            lines.push_back(configured_);
+        std::string progress = total_.empty() ? "" : "(" + total_ + "/" + total_ + ") ";
+        lines.push_back(progress + "Built " + counted(units_, "unit") + ", " +
+                        counted(warnings_, "warning"));
+        lines.push_back(done_line(start_));
+        lines.push_back("Log: " + log);
+        view_.summary(lines);
+    }
+
+    int DepReport::warnings() const
+    {
+        return warnings_;
     }
 
     NinjaReport::NinjaReport(TaskView &view) : view_(view)

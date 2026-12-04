@@ -10,6 +10,7 @@ namespace crow {
         public:
             TaskView(std::ostream &out, std::string title, bool tty, bool color, int width);
             void line(const std::string &text);
+            void replace(const std::string &text);
             void summary(const std::vector<std::string> &lines);
             void finish(bool ok);
 

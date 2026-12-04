@@ -54,6 +54,13 @@ namespace crow {
             draw("running", "33");
     }
 
+    void TaskView::replace(const std::string &text)
+    {
+        if (!tail_.empty())
+            tail_.pop_back();
+        line(text);
+    }
+
     void TaskView::summary(const std::vector<std::string> &lines)
     {
         tail_.clear();

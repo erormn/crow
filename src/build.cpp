@@ -121,8 +121,8 @@ namespace crow {
         });
         report.flush();
 
-        std::string counts = "Built " + std::to_string(report.units()) + " units, " +
-                             std::to_string(report.warnings()) + " warnings";
+        std::string counts = "Built " + counted(report.units(), "unit") + ", " +
+                             counted(report.warnings(), "warning");
         if (code == 0)
             view.summary({counts, done_line(start) + ", " + std::to_string(deps.up_to_date) +
                                       " dependencies up to date"});
