@@ -22,8 +22,7 @@ namespace {
         return 2;
     }
 
-    int dispatch(const std::vector<std::string> &args,
-                 std::chrono::steady_clock::time_point start)
+    int dispatch(const std::vector<std::string> &args, std::chrono::steady_clock::time_point start)
     {
         namespace fs = std::filesystem;
         if (args.empty())
@@ -70,7 +69,8 @@ namespace {
                 throw crow::Error("invalid dependency name '" + dep.name + "'");
             crow::add_dependency("crow.toml", dep);
             std::cout << "[add] " << dep.name << "\n  Recorded in crow.toml\n"
-                      << "  Fetched and built on the next crow build\n";
+                      << "  Fetched and built on the next crow build\n  " << crow::done_line(start)
+                      << "\n";
             return 0;
         }
 
@@ -121,7 +121,7 @@ int main(int argc, char **argv)
     try {
         return dispatch({argv + 1, argv + argc}, start);
     } catch (const std::exception &e) {
-        std::cerr << "error: " << e.what() << '\n';
+        std::cerr << "error: " << e.what() << "\n  " << crow::failed_line(start) << '\n';
         return 1;
     }
 }
