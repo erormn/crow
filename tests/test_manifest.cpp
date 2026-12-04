@@ -108,3 +108,16 @@ TEST_CASE("target.windows, profile, build fields, and path dependencies are pars
     CHECK_THROWS_AS(
         load_manifest(manifest_with("[dependencies.bad]\npath = \"a\"\ntag = \"v1\"\n")), Error);
 }
+
+TEST_CASE("generator, target, cross-file, and native-file are parsed")
+{
+    Manifest m = load_manifest(manifest_with(
+        "[build]\ntarget = \"aarch64-linux-gnu\"\ncross-file = \"cross.ini\"\n"
+        "native-file = \"native.ini\"\n"
+        "[dependencies.one]\ngit = \"g\"\ntag = \"v1\"\ngenerator = \"Unix Makefiles\"\n"));
+    CHECK(m.build.target_triple == "aarch64-linux-gnu");
+    CHECK(m.build.cross_file == "cross.ini");
+    CHECK(m.build.native_file == "native.ini");
+    REQUIRE(m.deps.size() == 1);
+    CHECK(m.deps[0].generator == "Unix Makefiles");
+}

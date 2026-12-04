@@ -262,3 +262,21 @@ TEST_CASE("default link libs include OS system libraries")
     CHECK(libs.empty());
 #endif
 }
+
+TEST_CASE("meson_static_artifacts and meson_missing_dep_args work")
+{
+    std::string targets =
+        "[{\"name\":\"foo\",\"type\":\"static library\",\"filename\":[\"sub/libfoo.a\"]},"
+        "{\"name\":\"foo_test\",\"type\":\"static library\",\"filename\":[\"sub/libtest.a\"]}]";
+    auto arts = meson_static_artifacts(targets);
+    REQUIRE(arts.size() == 1);
+    CHECK(arts[0].generic_string() == "sub/libfoo.a");
+
+    fs::path src =
+        fs::temp_directory_path() / "crow tests" / ("mesonopts-" + platform::process_id());
+    write_file(src / "meson_options.txt", "option('zlib', type: 'feature', value: 'auto')\n"
+                                          "option('tests', type: 'boolean', value: true)\n");
+    std::string log = "Run-time dependency zlib found: NO (tried pkgconfig)\n"
+                      "meson.build:10:0: ERROR: Dependency \"zlib\" not found\n";
+    CHECK(meson_missing_dep_args(log, src, {}) == std::vector<std::string>{"-Dzlib=disabled"});
+}

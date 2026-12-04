@@ -1,6 +1,8 @@
 #include "meson.hpp"
 #include "json.hpp"
 #include <cctype>
+#include <cstring>
+#include <fstream>
 #include <sstream>
 
 namespace crow {
@@ -71,4 +73,102 @@ namespace crow {
         return out;
     }
 
+    std::vector<std::filesystem::path> meson_static_artifacts(const std::string &targets_json)
+    {
+        auto is_extra_name = [](const std::string &s) {
+            std::string up = upper_token(s);
+            for (const char *bad : {"TEST", "EXAMPLE", "BENCH", "DEMO", "FUZZ", "SAMPLE"})
+                if (up.find(bad) != std::string::npos)
+                    return true;
+            return false;
+        };
+        std::vector<std::filesystem::path> out;
+        Json targets = parse_json(targets_json);
+        for (const auto &t : targets.as_array()) {
+            if (t.get("type").as_string() != "static library")
+                continue;
+            if (is_extra_name(t.get("name").as_string()))
+                continue;
+            for (const auto &f : t.get("filename").as_array()) {
+                std::string p = f.as_string();
+                if (!p.empty())
+                    out.emplace_back(p);
+            }
+        }
+        return out;
+    }
+
+    std::vector<std::string> meson_missing_dep_args(const std::string &setup_output,
+                                                    const std::filesystem::path &source,
+                                                    const std::set<std::string> &keep)
+    {
+        auto squash = [](const std::string &text) {
+            std::string out;
+            for (unsigned char c : text)
+                if (std::isalnum(c))
+                    out += static_cast<char>(std::tolower(c));
+            return out;
+        };
+
+        std::set<std::string> missing;
+        for (const char *marker : {"Dependency \"", "Run-time dependency "}) {
+            for (size_t at = 0; (at = setup_output.find(marker, at)) != std::string::npos;) {
+                at += std::strlen(marker);
+                size_t end = at;
+                while (end < setup_output.size() &&
+                       (std::isalnum(static_cast<unsigned char>(setup_output[end])) ||
+                        setup_output[end] == '_' || setup_output[end] == '-'))
+                    ++end;
+                std::string dep = squash(setup_output.substr(at, end - at));
+                if (dep.size() >= 2 && setup_output.find("found: NO", end) != std::string::npos)
+                    missing.insert(dep);
+                else if (dep.size() >= 2 &&
+                         setup_output.find("not found", end) != std::string::npos)
+                    missing.insert(dep);
+            }
+        }
+        if (missing.empty())
+            return {};
+
+        std::string opts_text;
+        for (const char *file : {"meson_options.txt", "meson.options"}) {
+            std::filesystem::path p = source / file;
+            if (std::filesystem::exists(p)) {
+                std::ifstream in(p, std::ios::binary);
+                std::ostringstream buf;
+                buf << in.rdbuf();
+                opts_text += buf.str() + "\n";
+            }
+        }
+        if (opts_text.empty())
+            return {};
+
+        std::vector<std::string> out;
+        for (size_t at = 0; (at = opts_text.find("option(", at)) != std::string::npos;) {
+            size_t close = opts_text.find(')', at);
+            if (close == std::string::npos)
+                break;
+            std::string block = opts_text.substr(at, close - at + 1);
+            at = close + 1;
+            size_t q1 = block.find('\'');
+            size_t q2 = q1 == std::string::npos ? std::string::npos : block.find('\'', q1 + 1);
+            if (q1 == std::string::npos || q2 == std::string::npos)
+                continue;
+            std::string name = block.substr(q1 + 1, q2 - q1 - 1);
+            if (keep.count(name))
+                continue;
+            std::string sq = squash(name);
+            bool matched = false;
+            for (const auto &m : missing)
+                if (sq.find(m) != std::string::npos)
+                    matched = true;
+            if (!matched)
+                continue;
+            if (block.find("'feature'") != std::string::npos)
+                out.push_back("-D" + name + "=disabled");
+            else if (block.find("'boolean'") != std::string::npos)
+                out.push_back("-D" + name + "=false");
+        }
+        return out;
+    }
 }

@@ -65,6 +65,7 @@ namespace crow {
             d.build_system = text_of(t, "build-system");
             d.preset = text_of(t, "preset");
             d.install_component = text_of(t, "install-component");
+            d.generator = text_of(t, "generator");
             d.configure_args = list_of(t, "configure-args");
             d.build_args = list_of(t, "build-args");
             d.libs = list_of(t, "libs");
@@ -121,6 +122,12 @@ namespace crow {
                 m.build.output = v;
             if (auto v = text_of(t, "toolchain-file"); !v.empty())
                 m.build.toolchain_file = v;
+            if (auto v = text_of(t, "target"); !v.empty())
+                m.build.target_triple = v;
+            if (auto v = text_of(t, "cross-file"); !v.empty())
+                m.build.cross_file = v;
+            if (auto v = text_of(t, "native-file"); !v.empty())
+                m.build.native_file = v;
             auto append = [&](std::vector<std::string> &dst, const char *key) {
                 auto items = list_of(t, key);
                 dst.insert(dst.end(), items.begin(), items.end());

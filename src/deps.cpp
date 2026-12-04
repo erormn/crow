@@ -273,7 +273,7 @@ namespace crow {
             if (fs::exists(src / "configure") || fs::exists(src / "configure.ac"))
                 return "autotools";
             if (fs::exists(src / "Makefile") || fs::exists(src / "GNUmakefile") ||
-                fs::exists(src / "makefile"))
+                fs::exists(src / "makefile") || fs::exists(src / "BSDmakefile"))
                 return "make";
             if (!collect_c_sources(src).empty())
                 return "sources";
@@ -468,8 +468,8 @@ namespace crow {
 
         void build_one(const Dependency &dep, const std::string &system, const fs::path &work,
                        const fs::path &prefix, const std::vector<fs::path> &earlier,
-                       const std::string &cc, const std::string &toolchain_file, bool release,
-                       Steps &steps)
+                       const std::string &cc, const std::string &toolchain_file,
+                       const BuildConfig &build_cfg, bool release, Steps &steps)
         {
             std::string what = "building " + dep.name;
             std::string to = prefix.generic_string();
@@ -497,7 +497,8 @@ namespace crow {
                 std::string cc_override = cc != platform::default_compiler() ? cc : env_cc;
                 Command configure{
                     {"cmake", "-S", work.generic_string(), "-B", build.generic_string(), "-G",
-                     "Ninja", "-DCMAKE_INSTALL_PREFIX=" + to, "-DCMAKE_PREFIX_PATH=" + paths,
+                     dep.generator.empty() ? std::string("Ninja") : dep.generator,
+                     "-DCMAKE_INSTALL_PREFIX=" + to, "-DCMAKE_PREFIX_PATH=" + paths,
                      "-DCMAKE_INSTALL_LIBDIR=lib", "-DBUILD_SHARED_LIBS=OFF",
                      "-DBUILD_STATIC_LIBS=ON", "-DBUILD_TESTING=OFF",
                      "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
@@ -598,37 +599,88 @@ namespace crow {
 
             if (system == "meson") {
                 fs::path build = work / "crow-build";
+                std::map<std::string, std::string> menv;
+                std::string cxx = cc == "clang" ? "clang++" : (cc == "cc" ? "c++" : cc);
+                if (cc != platform::default_compiler()) {
+                    menv["CC"] = cc;
+                    menv["CXX"] = cxx;
+                }
+                if (!paths.empty())
+                    menv["CMAKE_PREFIX_PATH"] = paths;
                 Command setup{{"meson", "setup", build.generic_string(), work.generic_string(),
                                "--prefix=" + to, "--default-library=static",
                                std::string("--buildtype=") + (release ? "release" : "debug"),
                                "-Dlibdir=lib"},
                               {},
-                              {}};
+                              menv};
                 if (!pc_paths.empty())
                     setup.argv.push_back("--pkg-config-path=" + pc_paths);
-                add(setup, dep.configure_args);
-                steps.phase(Phase::configure);
-                steps.run(setup, what + " (configure)");
+                if (!build_cfg.cross_file.empty()) {
+                    setup.argv.push_back("--cross-file");
+                    setup.argv.push_back(build_cfg.cross_file);
+                }
+                if (!build_cfg.native_file.empty()) {
+                    setup.argv.push_back("--native-file");
+                    setup.argv.push_back(build_cfg.native_file);
+                }
                 std::set<std::string> keep;
                 for (const auto &arg : dep.configure_args)
                     if (arg.rfind("-D", 0) == 0)
                         keep.insert(arg.substr(2, arg.find('=') - 2));
+                steps.phase(Phase::configure);
+                std::vector<std::string> extra_args;
+                for (int round = 0;; ++round) {
+                    Command attempt = setup;
+                    if (round > 0) {
+                        remove_tree(build);
+                        add(attempt, extra_args);
+                    }
+                    add(attempt, dep.configure_args);
+                    std::string output;
+                    int code = steps.attempt(attempt, output);
+                    if (code == 0)
+                        break;
+                    std::vector<std::string> more = meson_missing_dep_args(output, work, keep);
+                    if (more.empty() || round >= 4)
+                        steps.fail(attempt, what + " (configure)");
+                    for (const auto &a : more)
+                        if (std::find(extra_args.begin(), extra_args.end(), a) == extra_args.end())
+                            extra_args.push_back(a);
+                }
                 std::string introspect = capture(
                     {{"meson", "introspect", "--buildoptions", build.generic_string()}, {}, {}});
                 std::vector<std::string> disable = meson_disable_args(introspect, keep);
                 if (!disable.empty()) {
-                    Command cfg{{"meson", "configure", build.generic_string()}, {}, {}};
+                    Command cfg{{"meson", "configure", build.generic_string()}, {}, menv};
                     add(cfg, disable);
                     steps.run(cfg, what + " (configure)");
                 }
                 steps.configured();
                 steps.phase(Phase::build);
-                Command compile{{"meson", "compile", "-C", build.generic_string()}, {}, {}};
+                Command compile{{"meson", "compile", "-C", build.generic_string()}, {}, menv};
                 add(compile, dep.build_args);
                 steps.run(compile, what);
                 steps.phase(Phase::install);
-                steps.run({{"meson", "install", "-C", build.generic_string()}, {}, {}},
-                          what + " (install)");
+                Command minstall{{"meson", "install", "-C", build.generic_string()}, {}, menv};
+                std::string install_out;
+                int install_code = steps.attempt(minstall, install_out);
+                if (install_code != 0 || !has_static_libs(prefix)) {
+                    std::string tjson = capture(
+                        {{"meson", "introspect", "--targets", build.generic_string()}, {}, {}});
+                    fs::create_directories(prefix / "lib");
+                    bool copied = false;
+                    for (const auto &art : meson_static_artifacts(tjson)) {
+                        if (fs::exists(art) && is_static_lib_file(art)) {
+                            fs::copy_file(art, prefix / "lib" / art.filename(),
+                                          fs::copy_options::overwrite_existing);
+                            copied = true;
+                        }
+                    }
+                    if (!has_headers(prefix / "include"))
+                        install_headers(work, prefix);
+                    if (install_code != 0 && !copied && !has_static_libs(prefix))
+                        steps.fail(minstall, what + " (install)");
+                }
                 return;
             }
 
@@ -653,13 +705,20 @@ namespace crow {
                                               "RANLIB=" + platform::ranlib()};
 
             if (system == "autotools") {
-                if (!fs::exists(work / "configure"))
-                    steps.run({{platform::unix_tool("sh"), "-c", "autoreconf -i"}, work, env},
+                if (!fs::exists(work / "configure")) {
+                    std::string gen = fs::exists(work / "autogen.sh")     ? "./autogen.sh"
+                                      : fs::exists(work / "bootstrap.sh") ? "./bootstrap.sh"
+                                                                          : "autoreconf -fi";
+                    steps.run({{platform::unix_tool("sh"), "-c", gen}, work, env},
                               what + " (autoreconf)");
+                }
                 Command configure{{platform::unix_tool("sh"), "./configure", "--prefix=" + to,
-                                   "--enable-static", "--disable-shared"},
+                                   "--enable-static", "--disable-shared",
+                                   "lt_cv_deplibs_check_method=pass_all"},
                                   work,
                                   env};
+                if (!build_cfg.target_triple.empty())
+                    configure.argv.push_back("--host=" + build_cfg.target_triple);
                 add(configure, tools);
                 add(configure, dep.configure_args);
                 steps.phase(Phase::configure);
@@ -685,7 +744,9 @@ namespace crow {
                 steps.fail(make, what);
             }
             steps.phase(Phase::install);
-            add(install, {"install", "PREFIX=" + to, "prefix=" + to});
+            add(install, {"install", "PREFIX=" + to, "prefix=" + to, "LIBDIR=" + to + "/lib",
+                          "libdir=" + to + "/lib", "INCLUDEDIR=" + to + "/include",
+                          "includedir=" + to + "/include"});
             add(install, dep.build_args);
             std::string install_out;
             int install_code = steps.attempt(install, install_out);
@@ -953,7 +1014,7 @@ namespace crow {
                                 deps / (dep.name + ".log"), verbose);
                     try {
                         build_one(dep, system, work / inside, prefix, earlier, cc, toolchain_file,
-                                  release, steps);
+                                  manifest.build, release, steps);
                     } catch (const Error &) {
                         if (system != "make" || !dep.build_system.empty() ||
                             !steps.said("No rule to make target 'install'"))

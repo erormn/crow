@@ -7,12 +7,13 @@ namespace crow {
 
     struct Dependency {
             std::string name, git, tag, rev, url, sha256, path, build_system, preset,
-                install_component;
+                install_component, generator;
             std::vector<std::string> configure_args, build_args, libs, include_dirs;
     };
 
     struct BuildConfig {
-            std::string cc, linker_script, output, toolchain_file;
+            std::string cc, linker_script, output, toolchain_file, target_triple, cross_file,
+                native_file;
             std::vector<std::string> sources, include_dirs, defines, libs, cflags, ldflags, command,
                 pre_build, post_build;
     };
