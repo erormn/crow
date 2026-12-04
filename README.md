@@ -18,15 +18,28 @@ cd hello
 crow add https://github.com/madler/zlib
 crow build
 crow run
+crow test
 ```
+
+`crow build` automatically generates `compile_commands.json` in the project root for `clangd` / IDE integration.
 
 ## `crow.toml`
 
 ```toml
 [package]
 name = "hello"
-type = "bin"            # or "lib" (static)
+type = "bin"            # bin | lib | static | shared | custom
 c-standard = "c17"
+
+# Optional custom/freestanding build settings:
+# [build]
+# cc = "clang"
+# sources = ["src/**/*.c", "arch/*.S"]
+# cflags = ["-ffreestanding", "-nostdlib"]
+# ldflags = ["-Wl,/entry:start"]
+# linker-script = "linker.ld"
+# output = "kernel.elf"
+# post-build = ["llvm-objcopy", "-O", "binary", "{output}", "kernel.bin"]
 
 [dependencies.zlib]
 git = "https://github.com/madler/zlib"

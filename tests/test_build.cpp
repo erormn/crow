@@ -52,3 +52,82 @@ TEST_CASE("a project without sources is an error")
     fs::remove(dir / "src" / "main.c");
     CHECK_THROWS_AS(build_project(dir, false), Error);
 }
+
+TEST_CASE("compile_commands.json is generated on build")
+{
+    fs::path dir = project("compdb", false);
+    build_project(dir, false);
+    REQUIRE(fs::exists(dir / "compile_commands.json"));
+    std::string json = read_file(dir / "compile_commands.json");
+    CHECK(json.find("main.c") != std::string::npos);
+}
+
+TEST_CASE("shared type builds a dll")
+{
+    fs::path dir = project("sharedlib", true);
+    write_file(dir / "crow.toml", "[package]\nname = \"sharedlib\"\ntype = \"shared\"\n");
+    write_file(dir / "src" / "lib.c", "__declspec(dllexport) int api(void) { return 42; }\n");
+    fs::path out = build_project(dir, false);
+    CHECK(out.filename() == "sharedlib.dll");
+    CHECK(fs::exists(out));
+}
+
+TEST_CASE("build table supports globs, custom output, and post-build")
+{
+    fs::path dir = project("globbed", false);
+    write_file(dir / "crow.toml", "[package]\nname = \"globbed\"\ntype = \"bin\"\n"
+                                  "[build]\nsources = [\"extra/*.c\"]\ncflags = [\"-DVAL=9\"]\n"
+                                  "output = \"custom.exe\"\n"
+                                  "post-build = [\"cmd\", \"/c\", \"echo\", \"{output}\"]\n");
+    write_file(dir / "extra" / "entry.c", "int main(void) { return VAL; }\n");
+    fs::path out = build_project(dir, false);
+    CHECK(out.filename() == "custom.exe");
+    CHECK(run({{out.string()}, {}, {}}, {}) == 9);
+}
+
+TEST_CASE("freestanding build compiles without default libs")
+{
+    fs::path dir = project("freestanding", true);
+    write_file(dir / "crow.toml", "[package]\nname = \"freestanding\"\ntype = \"static\"\n"
+                                  "[build]\ncflags = [\"-ffreestanding\", \"-nostdlib\"]\n");
+    write_file(dir / "src" / "lib.c", "int kernel_main(void) { return 1; }\n");
+    fs::path out = build_project(dir, false);
+    CHECK(fs::exists(out));
+}
+
+TEST_CASE("custom type runs build.command")
+{
+    fs::path dir = project("custom", false);
+    write_file(dir / "crow.toml", "[package]\nname = \"custom\"\ntype = \"custom\"\n"
+                                  "[build]\ncommand = [\"cmd\", \"/c\", \"echo\", \"ok\"]\n");
+    build_project(dir, false);
+}
+
+TEST_CASE("test_project builds and runs tests for lib and bin projects")
+{
+    fs::path lib_dir = project("testedlib", true);
+    write_file(lib_dir / "src" / "lib.c", "int add_one(int x) { return x + 1; }\n");
+    write_file(lib_dir / "tests" / "test_ok.c",
+               "int add_one(int x);\nint main(void) { return add_one(1) == 2 ? 0 : 1; }\n");
+    write_file(lib_dir / "tests" / "test_fail.c", "int main(void) { return 1; }\n");
+    CHECK(test_project(lib_dir, false, false, "test_ok") == 0);
+    CHECK(test_project(lib_dir, false, false) == 1);
+
+    fs::path bin_dir = project("testedbin", false);
+    write_file(bin_dir / "src" / "math.c", "int twice(int x) { return x * 2; }\n");
+    write_file(bin_dir / "tests" / "test_math.c",
+               "int twice(int x);\nint main(void) { return twice(3) == 6 ? 0 : 1; }\n");
+    CHECK(test_project(bin_dir, false) == 0);
+}
+
+TEST_CASE("remove_tree deletes nested read-only files and returns count")
+{
+    fs::path dir = project("rm", false);
+    fs::path nested = dir / "sub" / "ro.txt";
+    write_file(nested, "hi");
+    fs::permissions(nested, fs::perms::owner_write, fs::perm_options::remove);
+    CHECK(remove_tree(dir / "does-not-exist") == 0);
+    std::uintmax_t count = remove_tree(dir);
+    CHECK(count >= 4);
+    CHECK_FALSE(fs::exists(dir));
+}

@@ -1,5 +1,6 @@
 #pragma once
 #include "process.hpp"
+#include <cstdint>
 #include <ostream>
 #include <vector>
 
@@ -9,6 +10,7 @@ namespace crow::platform {
     std::string archiver();
     std::string exe_suffix();
     std::string library_suffix();
+    std::string shared_library_suffix();
     bool is_terminal();
     int terminal_width();
     std::string environment_variable(const char *name);
@@ -24,5 +26,6 @@ namespace crow::platform {
     std::string unix_tool(const std::string &name);
     std::map<std::string, std::string> unix_environment();
     void set_environment(const char *name, const std::string &value);
+    std::uintmax_t remove_tree(const std::filesystem::path &path);
     int spawn(const Command &, std::ostream *sink, bool merge_stderr);
 }

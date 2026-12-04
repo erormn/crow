@@ -100,8 +100,22 @@ namespace crow {
         m.c_standard = text_of(*package, "c-standard", "c17");
         if (!valid_name(m.name))
             throw Error(file.string() + ": invalid package name");
-        if (m.type != "bin" && m.type != "lib")
-            throw Error(file.string() + ": 'type' must be bin or lib");
+        if (m.type != "bin" && m.type != "lib" && m.type != "static" && m.type != "shared" &&
+            m.type != "custom")
+            throw Error(file.string() + ": 'type' must be bin, lib, static, shared or custom");
+
+        if (const toml::table *build = root["build"].as_table()) {
+            m.build.cc = text_of(*build, "cc");
+            m.build.linker_script = text_of(*build, "linker-script");
+            m.build.output = text_of(*build, "output");
+            m.build.sources = list_of(*build, "sources");
+            m.build.cflags = list_of(*build, "cflags");
+            m.build.ldflags = list_of(*build, "ldflags");
+            m.build.command = list_of(*build, "command");
+            m.build.post_build = list_of(*build, "post-build");
+        }
+        if (m.type == "custom" && m.build.command.empty())
+            throw Error(file.string() + ": 'type = \"custom\"' requires [build].command");
 
         if (const toml::table *deps = root["dependencies"].as_table()) {
             std::vector<std::pair<toml::source_position, Dependency>> found;

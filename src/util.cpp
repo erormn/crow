@@ -1,4 +1,5 @@
 #include "util.hpp"
+#include "platform/platform.hpp"
 #include <cctype>
 #include <fstream>
 #include <sstream>
@@ -26,14 +27,9 @@ namespace crow {
             throw Error("cannot write " + path.string());
     }
 
-    void remove_tree(const fs::path &path)
+    std::uintmax_t remove_tree(const fs::path &path)
     {
-        if (!fs::exists(path))
-            return;
-        if (fs::is_directory(path))
-            for (const auto &entry : fs::recursive_directory_iterator(path))
-                fs::permissions(entry.path(), fs::perms::owner_write, fs::perm_options::add);
-        fs::remove_all(path);
+        return platform::remove_tree(path);
     }
 
     bool valid_name(const std::string &name)

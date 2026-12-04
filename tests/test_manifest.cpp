@@ -54,3 +54,21 @@ TEST_CASE("add and remove leave the rest of the file untouched")
     CHECK(read_file(file) == before);
     CHECK_THROWS_AS(remove_dependency(file, "zlib"), Error);
 }
+
+TEST_CASE("build table and new package types are parsed")
+{
+    Manifest m = load_manifest(
+        manifest_with("type = \"shared\"\n[build]\ncc = \"clang\"\nsources = [\"src/**/*.c\"]\n"
+                      "cflags = [\"-ffreestanding\"]\nldflags = [\"-nostdlib\"]\n"
+                      "linker-script = \"link.ld\"\noutput = \"out.dll\"\n"
+                      "post-build = [\"echo\", \"{output}\"]\n"));
+    CHECK(m.type == "shared");
+    CHECK(m.build.cc == "clang");
+    CHECK(m.build.sources == std::vector<std::string>{"src/**/*.c"});
+    CHECK(m.build.cflags == std::vector<std::string>{"-ffreestanding"});
+    CHECK(m.build.ldflags == std::vector<std::string>{"-nostdlib"});
+    CHECK(m.build.linker_script == "link.ld");
+    CHECK(m.build.output == "out.dll");
+    CHECK(m.build.post_build == std::vector<std::string>{"echo", "{output}"});
+    CHECK_THROWS_AS(load_manifest(manifest_with("type = \"custom\"\n")), Error);
+}

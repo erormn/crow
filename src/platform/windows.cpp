@@ -2,8 +2,11 @@
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <ostream>
+#include <thread>
 #include <vector>
 #include <windows.h>
 
@@ -204,6 +207,99 @@ namespace crow {
             SetEnvironmentVariableA(name, value.empty() ? nullptr : value.c_str());
         }
 
+        std::uintmax_t remove_tree(const fs::path &path)
+        {
+            std::error_code ec;
+            fs::path abs = fs::absolute(path, ec);
+            std::wstring root = ec ? path.wstring() : abs.wstring();
+            if (root.rfind(L"\\\\?\\", 0) != 0 && root.size() >= 2 && root[1] == L':')
+                root = L"\\\\?\\" + root;
+
+            DWORD root_attrs = GetFileAttributesW(root.c_str());
+            if (root_attrs == INVALID_FILE_ATTRIBUTES)
+                return 0;
+
+            if ((root_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+                (root_attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                if (root_attrs & FILE_ATTRIBUTE_READONLY)
+                    SetFileAttributesW(root.c_str(), root_attrs & ~FILE_ATTRIBUTE_READONLY);
+                if (root_attrs & FILE_ATTRIBUTE_DIRECTORY)
+                    return RemoveDirectoryW(root.c_str()) ? 1 : 0;
+                return DeleteFileW(root.c_str()) ? 1 : 0;
+            }
+
+            std::vector<std::wstring> files;
+            std::vector<std::wstring> dirs;
+            std::vector<std::wstring> stack = {root};
+            dirs.push_back(root);
+
+            while (!stack.empty()) {
+                std::wstring current = std::move(stack.back());
+                stack.pop_back();
+                std::wstring pattern = current + L"\\*";
+                WIN32_FIND_DATAW fd;
+                HANDLE h =
+                    FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch,
+                                     nullptr, FIND_FIRST_EX_LARGE_FETCH);
+                if (h == INVALID_HANDLE_VALUE)
+                    continue;
+                do {
+                    if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
+                        continue;
+                    std::wstring child = current + L"\\" + fd.cFileName;
+                    bool is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                    bool is_reparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
+                        SetFileAttributesW(child.c_str(),
+                                           fd.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
+                    if (is_dir && !is_reparse) {
+                        dirs.push_back(child);
+                        stack.push_back(std::move(child));
+                    } else if (is_dir) {
+                        dirs.push_back(std::move(child));
+                    } else {
+                        files.push_back(std::move(child));
+                    }
+                } while (FindNextFileW(h, &fd));
+                FindClose(h);
+            }
+
+            std::atomic<size_t> next{0};
+            std::atomic<std::uintmax_t> removed{0};
+            unsigned int hw = std::thread::hardware_concurrency();
+            size_t workers = std::min<size_t>(std::max<size_t>(2, hw ? hw : 4), 16);
+            if (files.size() < 64)
+                workers = 1;
+
+            auto delete_files = [&]() {
+                while (true) {
+                    size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= files.size())
+                        break;
+                    if (DeleteFileW(files[i].c_str()))
+                        removed.fetch_add(1, std::memory_order_relaxed);
+                }
+            };
+
+            if (workers == 1) {
+                delete_files();
+            } else {
+                std::vector<std::thread> pool;
+                pool.reserve(workers);
+                for (size_t w = 0; w < workers; ++w)
+                    pool.emplace_back(delete_files);
+                for (auto &t : pool)
+                    t.join();
+            }
+
+            std::uintmax_t dir_removed = 0;
+            for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
+                if (RemoveDirectoryW(it->c_str()))
+                    ++dir_removed;
+            }
+            return removed.load() + dir_removed;
+        }
+
         fs::path cache_dir()
         {
             std::string dir = environment_variable("CROW_CACHE");
@@ -244,6 +340,11 @@ namespace crow {
         std::string library_suffix()
         {
             return ".lib";
+        }
+
+        std::string shared_library_suffix()
+        {
+            return ".dll";
         }
 
         std::string command_line(const Command &cmd)

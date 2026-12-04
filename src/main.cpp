@@ -36,6 +36,7 @@ namespace {
                "       crow remove <name>\n"
                "       crow build [--release] [--verbose]\n"
                "       crow run [--release] [-- args]\n"
+               "       crow test [--release] [--verbose] [filter]\n"
                "       crow clean\n"
                "       crow update [name]\n";
         return 2;
@@ -155,6 +156,22 @@ namespace {
             return crow::run(program, fs::path());
         }
 
+        if (command == "test") {
+            bool release = false, verbose = false;
+            std::string filter;
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--release")
+                    release = true;
+                else if (args[i] == "--verbose")
+                    verbose = true;
+                else if (filter.empty() && args[i].rfind("-", 0) != 0)
+                    filter = args[i];
+                else
+                    return usage();
+            }
+            return crow::test_project(fs::current_path(), release, verbose, filter);
+        }
+
         if (command == "update" && args.size() <= 2) {
             crow::update_lock(fs::current_path(), args.size() == 2 ? args[1] : "");
             print(std::cout, {"[update]", "  Wrote crow.lock", "  " + crow::done_line(start)});
@@ -164,7 +181,7 @@ namespace {
         if (command == "clean" && args.size() == 1) {
             if (!fs::exists("crow.toml"))
                 throw crow::Error("no crow.toml here");
-            auto removed = fs::remove_all("target");
+            auto removed = crow::remove_tree("target");
             print(std::cout,
                   {"[clean]", "  Removed " + std::to_string(removed) + " files and folders",
                    "  " + crow::done_line(start)});
