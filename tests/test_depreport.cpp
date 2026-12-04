@@ -27,7 +27,7 @@ TEST_CASE("dependency output is restyled")
     view.finish(true);
     std::string text = out.str();
     CHECK(text.find("Configured (2 checks, in ") != std::string::npos);
-    CHECK(text.find("(2/2) Built 1 unit, 1 warning\n") != std::string::npos);
+    CHECK(text.find("(2/2) Compiled 1 file, 1 warning\n") != std::string::npos);
     CHECK(text.find("Done (in ") != std::string::npos);
     CHECK(text.find("Log: target/debug/deps/zlib.log") != std::string::npos);
     CHECK(text.find("Installing") == std::string::npos);
@@ -36,7 +36,21 @@ TEST_CASE("dependency output is restyled")
 TEST_CASE("progress lines name the source file, and make commands are restyled")
 {
     CHECK(restyle("[7/15] Building C object a/b.dir/inflate.c.obj") ==
-          "(7/15) Building unit inflate.c");
-    CHECK(restyle("clang -c one.c -o one.o") == "Building unit one.c");
+          "(7/15) Compiling inflate.c");
+    CHECK(restyle("clang -c one.c -o one.o") == "Compiling one.c");
     CHECK(restyle("something else") == "something else");
+}
+
+TEST_CASE("meson configure lines are counted as checks")
+{
+    std::ostringstream out;
+    TaskView view(out, "[build 1/1] harfbuzz", false, false, 60);
+    DepReport report(view);
+    report.phase(Phase::configure);
+    report.take("Checking for function \"mmap\" : YES");
+    report.take("Run-time dependency freetype2 found: YES");
+    report.configured();
+    report.finish("hb.log");
+    view.finish(true);
+    CHECK(out.str().find("Configured (2 checks, in ") != std::string::npos);
 }

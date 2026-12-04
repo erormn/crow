@@ -22,16 +22,43 @@ namespace crow {
     {
         if (!color || line.empty())
             return line;
-        size_t start = line.find_first_not_of(' ');
-        std::string text = start == std::string::npos ? "" : line.substr(start);
-        const char *code = "36";
-        if (text.rfind("[", 0) == 0 && line[0] == '[')
-            code = "1";
-        else if (text.rfind("Done", 0) == 0)
-            code = "32";
-        else if (text.rfind("Failed", 0) == 0 || text.rfind("error", 0) == 0)
-            code = "31";
-        return std::string("\x1b[") + code + "m" + line + "\x1b[0m";
+        auto paint_one = [](const std::string &single) {
+            if (single.empty())
+                return single;
+            size_t start = single.find_first_not_of(' ');
+            std::string text = start == std::string::npos ? "" : single.substr(start);
+            const char *code = "36";
+            if (text.rfind("[", 0) == 0 && single[0] == '[')
+                code = "1";
+            else if (text.rfind("Done", 0) == 0)
+                code = "32";
+            else if (text.rfind("Failed", 0) == 0 || text.rfind("error", 0) == 0)
+                code = "31";
+            else if (text.find("warning:") != std::string::npos ||
+                     (text.find("warning") != std::string::npos &&
+                      text.find("0 warnings") == std::string::npos))
+                code = "33";
+            else if (text.rfind("Configuring", 0) == 0 || text.rfind("Compiling ", 0) == 0 ||
+                     text.rfind("Linking ", 0) == 0 || text.rfind("Archiving ", 0) == 0 ||
+                     text.rfind("Command:", 0) == 0 || text.rfind("Log:", 0) == 0 ||
+                     text.rfind("(", 0) == 0)
+                code = "90";
+            return std::string("\x1b[") + code + "m" + single + "\x1b[0m";
+        };
+        if (line.find('\n') == std::string::npos)
+            return paint_one(line);
+        std::string out;
+        size_t pos = 0;
+        while (pos <= line.size()) {
+            size_t next = line.find('\n', pos);
+            if (next == std::string::npos) {
+                out += paint_one(line.substr(pos));
+                break;
+            }
+            out += paint_one(line.substr(pos, next - pos)) + '\n';
+            pos = next + 1;
+        }
+        return out;
     }
 
     std::string done_line(std::chrono::steady_clock::time_point start)
@@ -80,7 +107,7 @@ namespace crow {
                 std::string end = suffix;
                 if (word.size() > end.size() &&
                     word.compare(word.size() - end.size(), end.size(), end) == 0)
-                    return progress + "Building unit " + word.substr(word.find_last_of("/\\") + 1);
+                    return progress + "Compiling " + word.substr(word.find_last_of("/\\") + 1);
             }
         }
         return progress + rest;
@@ -107,7 +134,10 @@ namespace crow {
         if (phase_ == Phase::install || line.empty())
             return;
         if (phase_ == Phase::configure) {
-            if (line.rfind("-- ", 0) != 0 && line.rfind("checking ", 0) != 0)
+            if (line.rfind("-- ", 0) != 0 && line.rfind("checking ", 0) != 0 &&
+                line.rfind("Checking ", 0) != 0 && line.rfind("Found ", 0) != 0 &&
+                line.rfind("Run-time dependency ", 0) != 0 && line.rfind("Has header ", 0) != 0 &&
+                line.rfind("Library ", 0) != 0)
                 return;
             if (line.rfind("-- Configuring", 0) == 0 || line.rfind("-- Generating", 0) == 0 ||
                 line.rfind("-- Build files", 0) == 0)
@@ -125,7 +155,7 @@ namespace crow {
         if (context)
             return;
         std::string styled = restyle(line);
-        if (styled.find("Building unit ") != std::string::npos)
+        if (styled.find("Compiling ") != std::string::npos)
             ++units_;
         if (styled[0] == '(')
             total_ = styled.substr(styled.find('/') + 1, styled.find(')') - styled.find('/') - 1);
@@ -150,7 +180,7 @@ namespace crow {
         if (!configured_.empty())
             lines.push_back(configured_);
         std::string progress = total_.empty() ? "" : "(" + total_ + "/" + total_ + ") ";
-        lines.push_back(progress + "Built " + counted(units_, "unit") + ", " +
+        lines.push_back(progress + "Compiled " + counted(units_, "file") + ", " +
                         counted(warnings_, "warning"));
         lines.push_back(done_line(start_));
         lines.push_back("Log: " + log);
@@ -190,7 +220,7 @@ namespace crow {
         int current = 0, total = 0, used = 0;
         if (std::sscanf(line.c_str(), "[%d/%d] %n", &current, &total, &used) == 2 && used > 0) {
             std::string what = line.substr(used);
-            if (what.rfind("Building unit ", 0) == 0)
+            if (what.rfind("Compiling ", 0) == 0)
                 ++units_;
             view_.line("(" + std::to_string(current) + "/" + std::to_string(total) + ") " + what);
             return;
