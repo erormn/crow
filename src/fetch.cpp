@@ -86,9 +86,12 @@ namespace crow {
                              {},
                              {}},
                             log, what);
-                std::string target = !wanted.empty()   ? wanted
-                                     : dep.tag.empty() ? dep.rev
-                                                       : "refs/tags/" + dep.tag;
+                Dependency picked = dep;
+                if (wanted.empty() && dep.tag.empty() && dep.rev.empty())
+                    pick_latest(picked);
+                std::string target = !wanted.empty()      ? wanted
+                                     : picked.tag.empty() ? picked.rev
+                                                          : "refs/tags/" + picked.tag;
                 Command parse{{"git", "rev-parse", "--verify", target + "^{commit}"}, partial, {}};
                 try {
                     resolved = capture(parse);

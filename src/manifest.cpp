@@ -67,8 +67,8 @@ namespace crow {
             d.include_dirs = list_of(t, "include-dirs");
             if (d.git.empty() == d.url.empty())
                 fail("set exactly one of 'git' or 'url'");
-            if (!d.git.empty() && d.tag.empty() == d.rev.empty())
-                fail("'git' needs exactly one of 'tag' or 'rev'");
+            if (!d.git.empty() && !d.tag.empty() && !d.rev.empty())
+                fail("set only one of 'tag' or 'rev'");
             if (!d.url.empty() && d.sha256.empty())
                 fail("'url' needs 'sha256'");
             if (!d.build_system.empty() && d.build_system != "cmake" && d.build_system != "make" &&

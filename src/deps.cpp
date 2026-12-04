@@ -300,7 +300,10 @@ namespace crow {
                     auto began = std::chrono::steady_clock::now();
                     install_headers(source, prefix);
                     std::string timed = done_line(began);
-                    std::string version = dep.tag.empty() ? dep.rev.substr(0, 10) : dep.tag;
+                    std::string version =
+                        !dep.tag.empty()
+                            ? dep.tag
+                            : (dep.rev.empty() ? lock[dep.name].resolved : dep.rev).substr(0, 10);
                     std::cout << paint("[" + std::to_string(index) + "/" +
                                            std::to_string(manifest.deps.size()) + "] " + dep.name +
                                            " " + version + "  done   (" +
@@ -315,9 +318,10 @@ namespace crow {
                                     system + ")",
                                 deps / (dep.name + ".log"), verbose);
                     build_one(dep, system, work, prefix, earlier, cc, release, steps);
-                    std::string version = !dep.tag.empty()   ? " " + dep.tag
-                                          : !dep.rev.empty() ? " " + dep.rev.substr(0, 10)
-                                                             : "";
+                    std::string version = !dep.tag.empty() ? " " + dep.tag
+                                          : !dep.rev.empty()
+                                              ? " " + dep.rev.substr(0, 10)
+                                              : " " + lock[dep.name].resolved.substr(0, 10);
                     steps.done("[" + std::to_string(index) + "/" +
                                std::to_string(manifest.deps.size()) + "] " + dep.name + version);
                 }

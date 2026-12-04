@@ -26,7 +26,6 @@ TEST_CASE("invalid manifests are rejected")
 {
     for (std::string body :
          {"[dependencies.a]\n", "[dependencies.a]\ngit = \"g\"\nurl = \"u\"\n",
-          "[dependencies.a]\ngit = \"g\"\n",
           "[dependencies.a]\ngit = \"g\"\ntag = \"t\"\nrev = \"r\"\n",
           "[dependencies.a]\nurl = \"u\"\n", "type = \"x\"\n",
           "[dependencies.a]\ngit = \"g\"\ntag = \"t\"\nbuild-system = \"scons\"\n",
