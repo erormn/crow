@@ -4,5 +4,9 @@
 
 namespace crow::platform {
     std::string command_line(const Command &);
+    std::string default_compiler();
+    std::string archiver();
+    std::string exe_suffix();
+    std::string library_suffix();
     int spawn(const Command &, std::ostream *sink, bool merge_stderr);
 }

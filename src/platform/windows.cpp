@@ -68,6 +68,26 @@ namespace crow {
 
     namespace platform {
 
+        std::string default_compiler()
+        {
+            return "clang";
+        }
+
+        std::string archiver()
+        {
+            return "llvm-ar";
+        }
+
+        std::string exe_suffix()
+        {
+            return ".exe";
+        }
+
+        std::string library_suffix()
+        {
+            return ".lib";
+        }
+
         std::string command_line(const Command &cmd)
         {
             std::string line;

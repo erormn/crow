@@ -1,3 +1,4 @@
+#include "build.hpp"
 #include "init.hpp"
 #include "manifest.hpp"
 #include "util.hpp"
@@ -12,7 +13,9 @@ namespace {
         std::cerr << "usage: crow init [name] [--lib]\n"
                      "       crow add <name> --git <url> (--tag <t> | --rev <r>)\n"
                      "       crow add <name> --url <url> --sha256 <hash>\n"
-                     "       crow remove <name>\n";
+                     "       crow remove <name>\n"
+                     "       crow build [--release]\n"
+                     "       crow clean\n";
         return 2;
     }
 
@@ -65,6 +68,19 @@ namespace {
 
         if (command == "remove" && args.size() == 2) {
             crow::remove_dependency("crow.toml", args[1]);
+            return 0;
+        }
+
+        if (command == "build" &&
+            (args.size() == 1 || (args.size() == 2 && args[1] == "--release"))) {
+            crow::build_project(fs::current_path(), args.size() == 2);
+            return 0;
+        }
+
+        if (command == "clean" && args.size() == 1) {
+            if (!fs::exists("crow.toml"))
+                throw crow::Error("no crow.toml here");
+            fs::remove_all("target");
             return 0;
         }
 
