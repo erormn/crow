@@ -124,6 +124,67 @@ namespace crow {
             return false;
         }
 
+        bool defines_main(const fs::path &file)
+        {
+            std::string raw = read_file(file);
+            std::string stripped;
+            stripped.reserve(raw.size());
+            bool in_block = false, in_line = false, in_str = false, in_chr = false;
+            for (size_t i = 0; i < raw.size(); ++i) {
+                char c = raw[i];
+                char next = i + 1 < raw.size() ? raw[i + 1] : '\0';
+                if (in_block) {
+                    if (c == '*' && next == '/') {
+                        in_block = false;
+                        ++i;
+                    } else if (c == '\n') {
+                        stripped += '\n';
+                    }
+                } else if (in_line) {
+                    if (c == '\n') {
+                        in_line = false;
+                        stripped += '\n';
+                    }
+                } else if (in_str) {
+                    if (c == '\\' && i + 1 < raw.size())
+                        ++i;
+                    else if (c == '"')
+                        in_str = false;
+                } else if (in_chr) {
+                    if (c == '\\' && i + 1 < raw.size())
+                        ++i;
+                    else if (c == '\'')
+                        in_chr = false;
+                } else if (c == '/' && next == '*') {
+                    in_block = true;
+                    ++i;
+                } else if (c == '/' && next == '/') {
+                    in_line = true;
+                    ++i;
+                } else if (c == '"') {
+                    in_str = true;
+                } else if (c == '\'') {
+                    in_chr = true;
+                } else {
+                    stripped += c;
+                }
+            }
+            std::istringstream lines(stripped);
+            for (std::string line; std::getline(lines, line);) {
+                size_t at = line.find("main(");
+                if (at == std::string::npos)
+                    continue;
+                if (at > 0 &&
+                    (std::isalnum(static_cast<unsigned char>(line[at - 1])) || line[at - 1] == '_'))
+                    continue;
+                size_t end = line.find_last_not_of(" \t\r");
+                if (end != std::string::npos && line[end] == ';')
+                    continue;
+                return true;
+            }
+            return false;
+        }
+
         std::vector<fs::path> collect_c_sources(const fs::path &root)
         {
             fs::path base = root;
@@ -139,10 +200,7 @@ namespace crow {
                     }
                     if (!it->is_regular_file() || it->path().extension() != ".c")
                         continue;
-                    std::string text = read_file(it->path());
-                    if (text.find(" main(") != std::string::npos ||
-                        text.find("\nmain(") != std::string::npos ||
-                        text.find("\tmain(") != std::string::npos)
+                    if (defines_main(it->path()))
                         continue;
                     found.push_back(it->path());
                 }
@@ -799,7 +857,7 @@ namespace crow {
             fs::path tc = fs::path(manifest.build.toolchain_file);
             toolchain_file = (tc.is_absolute() ? tc : fs::absolute(root) / tc).generic_string();
         }
-        std::string chain = cc + " toolchain 4";
+        std::string chain = cc + " toolchain 5";
         int index = 0;
 
         for (const auto &dep : manifest.deps) {

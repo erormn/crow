@@ -241,7 +241,8 @@ TEST_CASE("zero-build-system C sources are compiled directly and main files are 
     fs::path base = area("sources");
     fs::path library = base / "lib";
     write_file(library / "src" / "one.h", "int one_value(void);\n");
-    write_file(library / "src" / "one.c", "int one_value(void) { return 7; }\n");
+    write_file(library / "src" / "one.c",
+               "/* int main(void) { return 0; } */\nint one_value(void) { return 7; }\n");
     write_file(library / "src" / "cli.c", "int main(void) { return 0; }\n");
     git(library, {"init", "-q"});
     publish(library);
