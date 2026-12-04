@@ -84,14 +84,18 @@ namespace {
                 throw crow::Error("invalid dependency name '" + dep.name + "'");
             crow::add_dependency("crow.toml", dep);
             print(std::cout,
-                  {"[add] " + dep.name, "  Recorded in crow.toml",
-                   "  Fetched and built on the next crow build", "  " + crow::done_line(start)});
+                  {"[add] " + dep.name,
+                   "  Added " +
+                       (dep.tag.empty() ? dep.rev.empty() ? std::string("archive") : dep.rev
+                                        : dep.tag) +
+                       " to dependencies",
+                   "  " + crow::done_line(start)});
             return 0;
         }
 
         if (command == "remove" && args.size() == 2) {
             crow::remove_dependency("crow.toml", args[1]);
-            print(std::cout, {"[remove] " + args[1], "  Removed from crow.toml",
+            print(std::cout, {"[remove] " + args[1], "  Removed from dependencies",
                               "  " + crow::done_line(start)});
             return 0;
         }

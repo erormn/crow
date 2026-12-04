@@ -70,3 +70,17 @@ TEST_CASE("the status stays close to the title on a wide terminal")
     view.finish(true);
     CHECK(out.str().find('\n') == 48);
 }
+
+TEST_CASE("a shorter final block leaves no blank lines behind")
+{
+    std::ostringstream out;
+    TaskView view(out, "t", true, false, 40);
+    for (int i = 0; i < 5; ++i)
+        view.line("x");
+    out.str("");
+    view.summary({"one", "two"});
+    view.finish(true);
+    std::string text = out.str();
+    CHECK(std::count(text.begin(), text.end(), '\n') == 3);
+    CHECK(text.find("\x1b[J") != std::string::npos);
+}

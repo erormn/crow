@@ -86,13 +86,15 @@ namespace crow {
         else
             out_ << title << gap << state << '\n';
 
-        size_t body = std::max<size_t>({tail_.size(), 2, (size_t)std::max(drawn_ - 1, 0)});
+        size_t body = std::max<size_t>(tail_.size(), 2);
         for (size_t i = 0; i < body; ++i) {
             out_ << erase;
             if (i < tail_.size())
                 out_ << paint("  " + tail_[i], color_);
             out_ << '\n';
         }
+        if (tty_ && drawn_ > (int)body + 1)
+            out_ << "\x1b[J";
         drawn_ = (int)body + 1;
         out_.flush();
     }
