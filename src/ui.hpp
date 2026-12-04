@@ -1,0 +1,26 @@
+#pragma once
+#include <deque>
+#include <ostream>
+#include <string>
+
+namespace crow {
+
+    class TaskView {
+        public:
+            TaskView(std::ostream &out, std::string title, bool tty, bool color, int width);
+            void line(const std::string &text);
+            void finish(bool ok);
+
+        private:
+            void draw(const char *status, const char *code);
+
+            std::ostream &out_;
+            std::string title_;
+            bool tty_;
+            bool color_;
+            int width_;
+            int drawn_ = 0;
+            std::deque<std::string> tail_;
+    };
+
+} // namespace crow

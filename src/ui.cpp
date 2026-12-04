@@ -1,0 +1,89 @@
+#include "ui.hpp"
+#include <algorithm>
+#include <cctype>
+
+namespace crow {
+
+    namespace {
+
+        std::string clean(const std::string &text, size_t width)
+        {
+            std::string out;
+            for (size_t i = 0; i < text.size(); ++i) {
+                unsigned char c = text[i];
+                if (c == 0x1b) {
+                    if (i + 1 < text.size() && text[i + 1] == '[') {
+                        i += 2;
+                        while (i < text.size() && !std::isalpha((unsigned char)text[i]))
+                            ++i;
+                    }
+                } else if (c == '\t') {
+                    out += ' ';
+                } else if (c >= 0x20) {
+                    out += (char)c;
+                }
+            }
+            if (out.size() > width) {
+                size_t end = width;
+                while (end > 0 && ((unsigned char)out[end] & 0xC0) == 0x80)
+                    --end;
+                out.resize(end);
+            }
+            return out;
+        }
+
+    } // namespace
+
+    TaskView::TaskView(std::ostream &out, std::string title, bool tty, bool color, int width)
+        : out_(out), title_(std::move(title)), tty_(tty), color_(color), width_(std::max(width, 20))
+    {
+        if (tty_)
+            draw("running", "33");
+    }
+
+    void TaskView::line(const std::string &text)
+    {
+        std::string cleaned = clean(text, width_ - 3);
+        if (cleaned.empty())
+            return;
+        tail_.push_back(cleaned);
+        if (tail_.size() > 5)
+            tail_.pop_front();
+        if (tty_)
+            draw("running", "33");
+    }
+
+    void TaskView::finish(bool ok)
+    {
+        draw(ok ? "done" : "failed", ok ? "32" : "31");
+        out_.flush();
+    }
+
+    void TaskView::draw(const char *status, const char *code)
+    {
+        if (tty_ && drawn_)
+            out_ << "\x1b[" << drawn_ << 'A';
+        const char *erase = tty_ ? "\x1b[2K" : "";
+        std::string state = status;
+        std::string title = clean(title_, width_ - state.size() - 2);
+        std::string gap(width_ - 1 - title.size() - state.size(), ' ');
+
+        out_ << erase;
+        if (color_)
+            out_ << "\x1b[1m" << title << "\x1b[0m" << gap << "\x1b[" << code << 'm' << state
+                 << "\x1b[0m\n";
+        else
+            out_ << title << gap << state << '\n';
+
+        size_t body = std::max<size_t>(tail_.size(), 2);
+        for (size_t i = 0; i < body; ++i) {
+            out_ << erase;
+            if (i < tail_.size())
+                out_ << "  " << tail_[i];
+            out_ << '\n';
+        }
+        drawn_ = (int)body + 1;
+        out_.flush();
+    }
+
+} // namespace crow

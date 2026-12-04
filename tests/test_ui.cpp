@@ -1,0 +1,64 @@
+#include "ui.hpp"
+#include <algorithm>
+#include <doctest/doctest.h>
+#include <sstream>
+
+using namespace crow;
+
+static long lines(const std::string &s)
+{
+    return std::count(s.begin(), s.end(), '\n');
+}
+
+TEST_CASE("a block with no output is still 3 lines")
+{
+    std::ostringstream out;
+    TaskView view(out, "[build] zlib", false, false, 40);
+    view.finish(true);
+    CHECK(lines(out.str()) == 3);
+    CHECK(out.str().find("done") != std::string::npos);
+}
+
+TEST_CASE("a block keeps only the last 5 output lines")
+{
+    std::ostringstream out;
+    TaskView view(out, "[build] zlib", false, false, 40);
+    for (int i = 0; i < 20; ++i)
+        view.line("line " + std::to_string(i));
+    view.finish(false);
+    CHECK(lines(out.str()) == 6);
+    CHECK(out.str().find("line 14") == std::string::npos);
+    CHECK(out.str().find("line 15") != std::string::npos);
+    CHECK(out.str().find("failed") != std::string::npos);
+    CHECK(out.str().find('\x1b') == std::string::npos);
+}
+
+TEST_CASE("a terminal block redraws over its previous height")
+{
+    std::ostringstream out;
+    TaskView view(out, "t", true, false, 40);
+    view.line("a");
+    out.str("");
+    view.line("b");
+    CHECK(out.str().rfind("\x1b[3A", 0) == 0);
+}
+
+TEST_CASE("tool output is cleaned and cut to the width")
+{
+    std::ostringstream out;
+    TaskView view(out, "t", false, false, 20);
+    view.line("\x1b[31mred\x1b[0m\ttab\r");
+    view.line(std::string(100, 'x'));
+    view.finish(true);
+    CHECK(out.str().find("  red tab\n") != std::string::npos);
+    CHECK(out.str().find('\x1b') == std::string::npos);
+    CHECK(out.str().find(std::string(18, 'x')) == std::string::npos);
+}
+
+TEST_CASE("color is only used when asked for")
+{
+    std::ostringstream out;
+    TaskView view(out, "t", false, true, 40);
+    view.finish(true);
+    CHECK(out.str().find("\x1b[32m") != std::string::npos);
+}
