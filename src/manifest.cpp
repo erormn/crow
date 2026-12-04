@@ -165,7 +165,7 @@ namespace crow {
             blank.clear();
         }
         if (!found)
-            throw Error("no [dependencies." + name + "] section in " + file.string());
+            throw Error("no dependency named '" + name + "'");
         write_file(file, out);
     }
 
