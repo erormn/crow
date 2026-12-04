@@ -1,4 +1,5 @@
 #include "report.hpp"
+#include <cctype>
 #include <cstdio>
 #include <sstream>
 #include <vector>
@@ -6,6 +7,32 @@
 namespace crow {
 
     namespace {
+
+        bool parse_ninja_progress(const std::string &line, int &current, int &total, size_t &used)
+        {
+            if (line.empty() || line[0] != '[')
+                return false;
+            size_t i = 1;
+            int cur = 0;
+            if (i >= line.size() || !std::isdigit(static_cast<unsigned char>(line[i])))
+                return false;
+            while (i < line.size() && std::isdigit(static_cast<unsigned char>(line[i])))
+                cur = cur * 10 + (line[i++] - '0');
+            if (i >= line.size() || line[i] != '/')
+                return false;
+            ++i;
+            int tot = 0;
+            if (i >= line.size() || !std::isdigit(static_cast<unsigned char>(line[i])))
+                return false;
+            while (i < line.size() && std::isdigit(static_cast<unsigned char>(line[i])))
+                tot = tot * 10 + (line[i++] - '0');
+            if (i + 1 >= line.size() || line[i] != ']' || line[i + 1] != ' ')
+                return false;
+            current = cur;
+            total = tot;
+            used = i + 2;
+            return true;
+        }
 
         std::string timed(const char *word, std::chrono::steady_clock::time_point start)
         {
@@ -85,8 +112,9 @@ namespace crow {
     std::string restyle(const std::string &line)
     {
         std::string progress, rest = line;
-        int current = 0, total = 0, used = 0;
-        if (std::sscanf(line.c_str(), "[%d/%d] %n", &current, &total, &used) == 2 && used > 0) {
+        int current = 0, total = 0;
+        size_t used = 0;
+        if (parse_ninja_progress(line, current, total, used)) {
             progress = "(" + std::to_string(current) + "/" + std::to_string(total) + ") ";
             rest = line.substr(used);
         }
@@ -245,8 +273,9 @@ namespace crow {
 
     void NinjaReport::take(std::string line)
     {
-        int current = 0, total = 0, used = 0;
-        if (std::sscanf(line.c_str(), "[%d/%d] %n", &current, &total, &used) == 2 && used > 0) {
+        int current = 0, total = 0;
+        size_t used = 0;
+        if (parse_ninja_progress(line, current, total, used)) {
             std::string what = line.substr(used);
             if (what.rfind("Compiling ", 0) == 0)
                 ++units_;

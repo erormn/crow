@@ -170,3 +170,15 @@ TEST_CASE("features, optional deps, bin targets, and C++ fields are parsed and r
     CHECK_THROWS_AS(resolve_features(m, {"missing"}), Error);
     CHECK_THROWS_AS(load_manifest(manifest_with("[features]\nbad = [\"nope\"]\n")), Error);
 }
+
+TEST_CASE("valid_name and manifest reject reserved device names, control chars, and bad tokens")
+{
+    for (std::string bad : {"CON", "nul", "Com1", "LPT9"})
+        CHECK_FALSE(valid_name(bad));
+    CHECK_THROWS_AS(load_manifest(manifest_with("[build]\ndefines = [\"A\\nB\"]\n")), Error);
+    CHECK_THROWS_AS(load_manifest(manifest_with("c-standard = \"c17\\n\"\n")), Error);
+    CHECK_THROWS_AS(load_manifest(manifest_with("c-standard = \"c17;evil\"\n")), Error);
+    CHECK_THROWS_AS(load_manifest(manifest_with("[profile.release]\nopt-level = \"2;x\"\n")),
+                    Error);
+    CHECK_THROWS_AS(load_manifest(manifest_with("[build]\nlibs = [\"z;evil\"]\n")), Error);
+}

@@ -26,8 +26,10 @@ namespace crow {
             const toml::node *node = t.get(key);
             if (!node)
                 return fallback;
-            if (auto value = node->value<std::string>())
+            if (auto value = node->value<std::string>()) {
+                reject_control_chars(*value, std::string("'") + key + "'");
                 return *value;
+            }
             throw Error(std::string("'") + key + "' must be a string");
         }
 
@@ -44,9 +46,22 @@ namespace crow {
                 auto value = item.value<std::string>();
                 if (!value)
                     throw Error(std::string("'") + key + "' must be an array of strings");
+                reject_control_chars(*value, std::string("'") + key + "'");
                 out.push_back(*value);
             }
             return out;
+        }
+
+        void validate_token(const std::string &value, const char *what, bool allow_dots)
+        {
+            if (value.empty())
+                throw Error(std::string(what) + " cannot be empty");
+            for (unsigned char c : value) {
+                bool ok = (c < 128 && std::isalnum(c)) || c == '+' || c == '-' || c == '_' ||
+                          (allow_dots && c == '.');
+                if (!ok)
+                    throw Error(std::string(what) + " contains invalid character: " + value);
+            }
         }
 
         Dependency dependency(const std::string &name, const toml::table &t)
@@ -195,6 +210,8 @@ namespace crow {
         m.cpp_standard = text_of(*package, "cpp-standard", "c++17");
         if (!valid_name(m.name))
             throw Error(file.string() + ": invalid package name");
+        validate_token(m.c_standard, "'c-standard'", true);
+        validate_token(m.cpp_standard, "'cpp-standard'", true);
         if (m.type != "bin" && m.type != "lib" && m.type != "static" && m.type != "shared" &&
             m.type != "custom")
             throw Error(file.string() + ": 'type' must be bin, lib, static, shared or custom");
@@ -213,6 +230,8 @@ namespace crow {
             if (!t)
                 return;
             p.opt_level = text_of(*t, "opt-level");
+            if (!p.opt_level.empty())
+                validate_token(p.opt_level, "'opt-level'", false);
             if (const toml::node *d = t->get("debug")) {
                 if (auto b = d->value<bool>())
                     p.debug = *b ? 1 : 0;
@@ -274,6 +293,12 @@ namespace crow {
                 m.bins.push_back(std::move(bin));
             }
         }
+
+        for (const auto &lib : m.build.libs)
+            validate_token(lib, "'libs' entry", true);
+        for (const auto &bin : m.bins)
+            for (const auto &lib : bin.libs)
+                validate_token(lib, "'libs' entry", true);
 
         if (const toml::node *feat_node = root.get("features")) {
             const toml::table *feats = feat_node->as_table();

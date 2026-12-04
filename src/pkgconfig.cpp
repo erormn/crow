@@ -1,6 +1,7 @@
 #include "pkgconfig.hpp"
 #include "util.hpp"
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <sstream>
 
@@ -52,13 +53,24 @@ namespace crow {
                     std::string flag = word.substr(0, 2);
                     std::string rest =
                         expand(word.substr(std::min<size_t>(2, word.size())), variables);
+                    if (rest.find_first_of("\r\n\0", 0, 3) != std::string::npos)
+                        continue;
                     if (key == "Cflags" && flag == "-I" && !rest.empty())
                         add_once(out.include_dirs, fs::path(rest));
                     if (key == "Cflags" && flag == "-D" && !rest.empty())
                         add_once(out.defines, rest);
                     if (key != "Cflags" && flag == "-l" && rest != "m" && rest != "c" &&
-                        rest != "dl" && rest != "rt" && rest != "pthread" && !rest.empty())
-                        add_once(out.libs, rest);
+                        rest != "dl" && rest != "rt" && rest != "pthread" && !rest.empty()) {
+                        bool safe = true;
+                        for (unsigned char c : rest)
+                            if (!(c < 128 && std::isalnum(c)) && c != '_' && c != '-' && c != '+' &&
+                                c != '.') {
+                                safe = false;
+                                break;
+                            }
+                        if (safe)
+                            add_once(out.libs, rest);
+                    }
                 }
             }
         }

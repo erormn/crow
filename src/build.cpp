@@ -20,24 +20,12 @@ namespace crow {
 
         std::string escape(const std::string &text)
         {
-            std::string out;
-            for (char c : text) {
-                if (c == '$' || c == ':' || c == ' ')
-                    out += '$';
-                out += c;
-            }
-            return out;
+            return ninja_escape(text);
         }
 
         std::string dollars(const std::string &text)
         {
-            std::string out;
-            for (char c : text) {
-                if (c == '$')
-                    out += '$';
-                out += c;
-            }
-            return out;
+            return ninja_dollars(text);
         }
 
         bool is_cpp(const fs::path &file)
@@ -187,20 +175,7 @@ namespace crow {
 
         std::string resolve_cxx(const Manifest &m)
         {
-            if (!m.build.cxx.empty())
-                return m.build.cxx;
-            std::string env_cxx = platform::environment_variable("CXX");
-            if (!env_cxx.empty())
-                return env_cxx;
-            if (!m.build.cc.empty()) {
-                if (m.build.cc == "clang")
-                    return "clang++";
-                if (m.build.cc == "gcc")
-                    return "g++";
-                if (m.build.cc == "cc")
-                    return "c++";
-            }
-            return platform::default_cxx_compiler();
+            return resolve_cxx_for_cc(m.build.cc, m.build.cxx);
         }
 
         std::string join_paths(const std::vector<fs::path> &paths, char sep)
@@ -219,127 +194,70 @@ namespace crow {
             return out;
         }
 
-        bool defines_main(const fs::path &file)
-        {
-            std::string raw = read_file(file);
-            std::string stripped;
-            stripped.reserve(raw.size());
-            bool in_block = false, in_line = false, in_str = false, in_chr = false;
-            for (size_t i = 0; i < raw.size(); ++i) {
-                char c = raw[i];
-                char next = i + 1 < raw.size() ? raw[i + 1] : '\0';
-                if (in_block) {
-                    if (c == '*' && next == '/') {
-                        in_block = false;
-                        ++i;
-                    } else if (c == '\n') {
-                        stripped += '\n';
+    }
+
+    std::vector<BinTarget> discover_bins(const fs::path &root, const Manifest &m)
+    {
+        std::vector<BinTarget> bins = m.bins;
+        if (m.build.sources.empty() && fs::is_directory(root / "src" / "bin")) {
+            std::vector<fs::path> found;
+            for (const auto &entry : fs::directory_iterator(root / "src" / "bin")) {
+                if (entry.is_regular_file() &&
+                    (entry.path().extension() == ".c" || is_cpp(entry.path())))
+                    found.push_back(entry.path());
+            }
+            std::sort(found.begin(), found.end());
+            for (const auto &file : found) {
+                std::string stem = file.stem().string();
+                std::string rel = file.lexically_relative(root).generic_string();
+                if (!valid_name(stem))
+                    continue;
+                bool exists = false;
+                for (const auto &b : bins) {
+                    if (b.name == stem ||
+                        (!b.path.empty() &&
+                         fs::path(b.path).lexically_normal() == fs::path(rel).lexically_normal())) {
+                        exists = true;
+                        break;
                     }
-                } else if (in_line) {
-                    if (c == '\n') {
-                        in_line = false;
-                        stripped += '\n';
-                    }
-                } else if (in_str) {
-                    if (c == '\\' && i + 1 < raw.size())
-                        ++i;
-                    else if (c == '"')
-                        in_str = false;
-                } else if (in_chr) {
-                    if (c == '\\' && i + 1 < raw.size())
-                        ++i;
-                    else if (c == '\'')
-                        in_chr = false;
-                } else if (c == '/' && next == '*') {
-                    in_block = true;
-                    ++i;
-                } else if (c == '/' && next == '/') {
-                    in_line = true;
-                    ++i;
-                } else if (c == '"') {
-                    in_str = true;
-                } else if (c == '\'') {
-                    in_chr = true;
-                } else {
-                    stripped += c;
+                }
+                if (!exists) {
+                    BinTarget b;
+                    b.name = stem;
+                    b.path = rel;
+                    bins.push_back(std::move(b));
                 }
             }
-            std::istringstream lines(stripped);
-            for (std::string line; std::getline(lines, line);) {
-                size_t at = line.find("main(");
-                if (at == std::string::npos)
-                    continue;
-                if (at > 0 &&
-                    (std::isalnum(static_cast<unsigned char>(line[at - 1])) || line[at - 1] == '_'))
-                    continue;
-                size_t end = line.find_last_not_of(" \t\r");
-                if (end != std::string::npos && line[end] == ';')
-                    continue;
+        }
+        return bins;
+    }
+
+    std::set<fs::path> collect_bin_paths(const std::vector<BinTarget> &bins)
+    {
+        std::set<fs::path> paths;
+        for (const auto &b : bins)
+            if (!b.path.empty())
+                paths.insert(fs::path(b.path).lexically_normal());
+        return paths;
+    }
+
+    const char *compile_rule(const fs::path &source)
+    {
+        if (is_rc(source))
+            return "rc";
+        if (is_asm(source))
+            return "as";
+        if (is_cpp(source))
+            return "cxx";
+        return "cc";
+    }
+
+    bool any_cpp(const std::vector<fs::path> &sources)
+    {
+        for (const auto &s : sources)
+            if (is_cpp(s))
                 return true;
-            }
-            return false;
-        }
-
-        std::vector<BinTarget> discover_bins(const fs::path &root, const Manifest &m)
-        {
-            std::vector<BinTarget> bins = m.bins;
-            if (m.build.sources.empty() && fs::is_directory(root / "src" / "bin")) {
-                std::vector<fs::path> found;
-                for (const auto &entry : fs::directory_iterator(root / "src" / "bin")) {
-                    if (entry.is_regular_file() &&
-                        (entry.path().extension() == ".c" || is_cpp(entry.path())))
-                        found.push_back(entry.path());
-                }
-                std::sort(found.begin(), found.end());
-                for (const auto &file : found) {
-                    std::string stem = file.stem().string();
-                    std::string rel = file.lexically_relative(root).generic_string();
-                    if (!valid_name(stem))
-                        continue;
-                    bool exists = false;
-                    for (const auto &b : bins) {
-                        if (b.name == stem ||
-                            (!b.path.empty() && fs::path(b.path).lexically_normal() ==
-                                                    fs::path(rel).lexically_normal())) {
-                            exists = true;
-                            break;
-                        }
-                    }
-                    if (!exists)
-                        bins.push_back(BinTarget{stem, rel});
-                }
-            }
-            return bins;
-        }
-
-        std::set<fs::path> collect_bin_paths(const std::vector<BinTarget> &bins)
-        {
-            std::set<fs::path> paths;
-            for (const auto &b : bins)
-                if (!b.path.empty())
-                    paths.insert(fs::path(b.path).lexically_normal());
-            return paths;
-        }
-
-        const char *compile_rule(const fs::path &source)
-        {
-            if (is_rc(source))
-                return "rc";
-            if (is_asm(source))
-                return "as";
-            if (is_cpp(source))
-                return "cxx";
-            return "cc";
-        }
-
-        bool any_cpp(const std::vector<fs::path> &sources)
-        {
-            for (const auto &s : sources)
-                if (is_cpp(s))
-                    return true;
-            return false;
-        }
-
+        return false;
     }
 
     std::vector<std::string> list_bins(const fs::path &root, const BuildOptions &options)
@@ -385,7 +303,10 @@ namespace crow {
 
     fs::path build_project(const fs::path &root, bool release, bool verbose)
     {
-        return build_project(root, BuildOptions{release, verbose});
+        BuildOptions opts;
+        opts.release = release;
+        opts.verbose = verbose;
+        return build_project(root, opts);
     }
 
     fs::path build_project(const fs::path &root, const BuildOptions &options)
@@ -514,6 +435,8 @@ namespace crow {
                                                   : (fs::path(m.build.output).has_parent_path()
                                                          ? fs::path(m.build.output)
                                                          : outdir / m.build.output);
+        if (!is_within(root, root / outpath))
+            throw Error("[build].output must stay inside the project directory");
 
         const ProfileConfig &prof = release ? m.release_profile : m.debug_profile;
         std::string opt =
@@ -525,11 +448,15 @@ namespace crow {
             common_flags += " " + dollars(platform::command_line({{"-I" + dir}, {}, {}}));
         for (const auto &def : m.build.defines)
             common_flags += " " + dollars(platform::command_line({{"-D" + def}, {}, {}}));
-        for (const auto &dir : deps.include_dirs)
+        for (const auto &dir : deps.include_dirs) {
+            reject_control_chars(dir.generic_string(), "dependency include dir");
             common_flags +=
                 " " + dollars(platform::command_line({{"-I" + dir.generic_string()}, {}, {}}));
-        for (const auto &def : deps.defines)
+        }
+        for (const auto &def : deps.defines) {
+            reject_control_chars(def, "dependency define");
             common_flags += " " + dollars(platform::command_line({{"-D" + def}, {}, {}}));
+        }
         if (prof.lto)
             common_flags += " -flto";
         if (shared && platform::os_name() != "windows")
@@ -574,10 +501,12 @@ namespace crow {
         std::string libs;
         for (const auto &library : deps.libraries)
             libs += " " + platform::command_line({{library.generic_string()}, {}, {}});
-        for (const auto &arg : deps.link_args)
+        for (const auto &arg : deps.link_args) {
+            reject_control_chars(arg, "dependency link arg");
             libs += " " + platform::command_line({{arg}, {}, {}});
+        }
         for (const auto &name : m.build.libs)
-            libs += " -l" + name;
+            libs += " " + platform::command_line({{"-l" + name}, {}, {}});
         if (!has_nostdlib(m.build))
             for (const auto &name : platform::default_link_libs())
                 libs += " -l" + name;
@@ -725,14 +654,17 @@ namespace crow {
 
         if (!options.bin.empty() && !selected_found)
             throw Error("no binary target named '" + options.bin + "'");
+        fs::path default_outpath = outpath;
         if (!has_default_target && options.bin.empty() && !first_bin_outpath.empty())
             selected_outpath = first_bin_outpath;
         outpath = selected_outpath;
 
         fs::path file = outdir / "build.ninja";
         write_file(root / file, ninja);
-        if (lib)
-            fs::remove(root / outpath);
+        if (lib && has_default_target && options.bin.empty()) {
+            std::error_code ec;
+            fs::remove(root / default_outpath, ec);
+        }
 
         auto write_compdb = [&]() {
             std::string compdb = capture(
@@ -829,7 +761,10 @@ namespace crow {
 
     int test_project(const fs::path &root, bool release, bool verbose, const std::string &filter)
     {
-        return test_project(root, BuildOptions{release, verbose}, filter);
+        BuildOptions opts;
+        opts.release = release;
+        opts.verbose = verbose;
+        return test_project(root, opts, filter);
     }
 
     int test_project(const fs::path &root, const BuildOptions &options, const std::string &filter)
@@ -903,10 +838,12 @@ namespace crow {
             libs += " " + platform::command_line({{built_lib.generic_string()}, {}, {}});
         for (const auto &library : deps.libraries)
             libs += " " + platform::command_line({{library.generic_string()}, {}, {}});
-        for (const auto &arg : deps.link_args)
+        for (const auto &arg : deps.link_args) {
+            reject_control_chars(arg, "dependency link arg");
             libs += " " + platform::command_line({{arg}, {}, {}});
+        }
         for (const auto &name : m.build.libs)
-            libs += " -l" + name;
+            libs += " " + platform::command_line({{"-l" + name}, {}, {}});
         if (!has_nostdlib(m.build))
             for (const auto &name : platform::default_link_libs())
                 libs += " -l" + name;
@@ -986,5 +923,4 @@ namespace crow {
                   << '\n';
         return passed == total ? 0 : 1;
     }
-
 }

@@ -102,6 +102,8 @@ namespace crow {
         {
             std::wstring buffer(32768, L'\0');
             DWORD size = GetModuleFileNameW(nullptr, buffer.data(), (DWORD)buffer.size());
+            if (size == 0 || size >= buffer.size())
+                throw Error("cannot determine executable path");
             buffer.resize(size);
             return fs::path(buffer);
         }
@@ -157,7 +159,11 @@ namespace crow {
                 if (fs::is_directory(kits, ignored))
                     for (const auto &version : fs::directory_iterator(kits, ignored))
                         for (const char *part : {"um", "ucrt"})
+#if defined(_M_ARM64) || defined(__aarch64__)
+                            found.push_back(version.path() / part / "arm64");
+#else
                             found.push_back(version.path() / part / "x64");
+#endif
                 return found;
             }();
             std::string file = name + ".lib";
@@ -320,14 +326,20 @@ namespace crow {
             std::string dir = environment_variable("CROW_CACHE");
             if (!dir.empty())
                 return dir;
-            return fs::path(environment_variable("LOCALAPPDATA")) / "crow" / "cache";
+            std::string local = environment_variable("LOCALAPPDATA");
+            if (local.empty())
+                return fs::temp_directory_path() / "crow" / "cache";
+            return fs::path(local) / "crow" / "cache";
         }
 
         std::string sha256(const fs::path &file)
         {
             std::string text =
                 capture({{"certutil", "-hashfile", file.string(), "SHA256"}, {}, {}});
-            size_t start = text.find('\n') + 1;
+            size_t nl = text.find('\n');
+            if (nl == std::string::npos)
+                throw Error("cannot hash " + file.string());
+            size_t start = nl + 1;
             std::string hash;
             for (size_t i = start; i < text.size() && text[i] != '\n'; ++i)
                 if (std::isxdigit((unsigned char)text[i]))

@@ -1,6 +1,7 @@
 #include "json.hpp"
 #include "error.hpp"
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 
 namespace crow {
@@ -44,6 +45,21 @@ namespace crow {
             private:
                 const std::string &text_;
                 size_t pos_ = 0;
+                int depth_ = 0;
+                static constexpr int max_depth_ = 256;
+
+                struct DepthGuard {
+                        int &depth;
+                        explicit DepthGuard(int &d) : depth(d)
+                        {
+                            if (++depth > max_depth_)
+                                throw Error("JSON nesting depth exceeded");
+                        }
+                        ~DepthGuard()
+                        {
+                            --depth;
+                        }
+                };
 
                 void skip_ws()
                 {
@@ -197,7 +213,7 @@ namespace crow {
                         throw Error("invalid number in JSON");
                     char *end = nullptr;
                     double v = std::strtod(text_.c_str() + start, &end);
-                    if (end != text_.c_str() + pos_)
+                    if (end != text_.c_str() + pos_ || !std::isfinite(v))
                         throw Error("invalid number in JSON");
                     return Json{v};
                 }
@@ -209,6 +225,7 @@ namespace crow {
                     if (c == '"')
                         return Json{parse_string()};
                     if (c == '{') {
+                        DepthGuard guard(depth_);
                         take();
                         Json::Object obj;
                         skip_ws();
@@ -232,6 +249,7 @@ namespace crow {
                         }
                     }
                     if (c == '[') {
+                        DepthGuard guard(depth_);
                         take();
                         Json::Array arr;
                         skip_ws();

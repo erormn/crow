@@ -78,8 +78,9 @@ namespace crow {
         fs::path archive = cache / (dep.name + "." + platform::process_id() + ".download");
         fs::path log = cache / (dep.name + "." + platform::process_id() + ".log");
         remove_tree(partial);
-        fs::remove(archive);
-        fs::remove(log);
+        std::error_code ec_init;
+        fs::remove(archive, ec_init);
+        fs::remove(log, ec_init);
         std::string what = "fetching " + dep.name;
         std::string resolved = wanted;
         try {
@@ -141,7 +142,13 @@ namespace crow {
                                 "\n  Command: " + platform::command_line(parse) +
                                 "\n  Log: " + log.string());
                 }
-                resolved.erase(resolved.find_last_not_of(" \r\n") + 1);
+                size_t last = resolved.find_last_not_of(" \r\n");
+                resolved = last == std::string::npos ? "" : resolved.substr(0, last + 1);
+                if (resolved.empty())
+                    throw Error(what + " failed: empty commit hash");
+                for (unsigned char c : resolved)
+                    if (!std::isxdigit(c))
+                        throw Error(what + " failed: invalid commit hash");
                 run_checked({{"git", "checkout", "--quiet", "--detach", resolved}, partial, {}},
                             log, what);
                 {
@@ -159,18 +166,67 @@ namespace crow {
                 }
                 remove_tree(partial / ".git");
             } else {
-                run_checked({{"curl", "-fsSL", "-o", archive.string(), source}, {}, {}}, log, what);
+                run_checked(
+                    {{"curl", "-fsSL", "--proto-redir", "=https", "-o", archive.string(), source},
+                     {},
+                     {}},
+                    log, what);
                 std::string actual = platform::sha256(archive);
                 if (actual != wanted)
                     throw Error(what + " failed: sha256 is " + actual + ", expected " + wanted);
+                std::istringstream members(capture({{"tar", "-tf", archive.string()}, {}, {}}));
+                for (std::string member; std::getline(members, member);) {
+                    if (!member.empty() && member.back() == '\r')
+                        member.pop_back();
+                    if (member.empty())
+                        continue;
+                    bool unsafe = member[0] == '/' || member[0] == '\\' ||
+                                  (member.size() >= 2 && member[1] == ':');
+                    if (!unsafe) {
+                        size_t pos = 0;
+                        while (pos <= member.size()) {
+                            size_t sep = member.find_first_of("/\\", pos);
+                            std::string seg = sep == std::string::npos
+                                                  ? member.substr(pos)
+                                                  : member.substr(pos, sep - pos);
+                            if (seg == "..") {
+                                unsafe = true;
+                                break;
+                            }
+                            if (sep == std::string::npos)
+                                break;
+                            pos = sep + 1;
+                        }
+                    }
+                    if (unsafe)
+                        throw Error(what + " failed: archive contains unsafe path: " + member);
+                }
                 fs::create_directories(partial);
                 run_checked({{"tar", "-xf", archive.string(), "--strip-components=1"}, partial, {}},
                             log, what);
-                fs::remove(archive);
+                std::error_code sym_ec;
+                for (fs::recursive_directory_iterator
+                         it(partial, fs::directory_options::skip_permission_denied, sym_ec),
+                     end;
+                     it != end; it.increment(sym_ec)) {
+                    if (sym_ec) {
+                        sym_ec.clear();
+                        continue;
+                    }
+                    if (it->is_symlink(sym_ec)) {
+                        fs::path target = fs::read_symlink(it->path(), sym_ec);
+                        if (sym_ec || target.is_absolute() ||
+                            !is_within(partial, it->path().parent_path() / target))
+                            throw Error(what + " failed: archive contains unsafe symlink");
+                    }
+                }
+                std::error_code ec_arc;
+                fs::remove(archive, ec_arc);
             }
         } catch (...) {
             remove_tree(partial);
-            fs::remove(archive);
+            std::error_code ec_arc;
+            fs::remove(archive, ec_arc);
             throw;
         }
 
@@ -290,6 +346,8 @@ namespace crow {
         std::string tag_dotted, tag_plain;
         std::string hash, ref;
         while (refs >> hash >> ref) {
+            if (ref.rfind("refs/tags/", 0) != 0)
+                continue;
             std::string tag = ref.substr(std::string("refs/tags/").size());
             std::string digits = tag.rfind('v', 0) == 0 ? tag.substr(1) : tag;
             if (digits.empty() || digits.find_first_not_of("0123456789.") != std::string::npos)
@@ -314,8 +372,11 @@ namespace crow {
         if (!dep.tag.empty())
             return;
         std::istringstream head(capture({{"git", "ls-remote", dep.git, "HEAD"}, {}, {}}));
-        if (!(head >> dep.rev))
+        if (!(head >> dep.rev) || dep.rev.empty())
             throw Error("no tags or commits found in " + dep.git);
+        for (unsigned char c : dep.rev)
+            if (!std::isxdigit(c))
+                throw Error("invalid commit hash from " + dep.git);
     }
 
     void update_lock(const fs::path &root, const std::string &name)

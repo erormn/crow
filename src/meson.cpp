@@ -120,10 +120,11 @@ namespace crow {
                         setup_output[end] == '_' || setup_output[end] == '-'))
                     ++end;
                 std::string dep = squash(setup_output.substr(at, end - at));
-                if (dep.size() >= 2 && setup_output.find("found: NO", end) != std::string::npos)
-                    missing.insert(dep);
-                else if (dep.size() >= 2 &&
-                         setup_output.find("not found", end) != std::string::npos)
+                size_t eol = setup_output.find('\n', end);
+                std::string rest = setup_output.substr(
+                    end, eol == std::string::npos ? std::string::npos : eol - end);
+                if (dep.size() >= 2 && (rest.find("found: NO") != std::string::npos ||
+                                        rest.find("not found") != std::string::npos))
                     missing.insert(dep);
             }
         }

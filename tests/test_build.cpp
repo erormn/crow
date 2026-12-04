@@ -257,3 +257,21 @@ TEST_CASE("mixed C and C++ sources and C++ tests build and run")
     CHECK(read_file(dir / "compile_commands.json").find("main.cpp") != std::string::npos);
     CHECK(test_project(dir, false) == 0);
 }
+
+TEST_CASE("lib with bin target keeps bin exe and rejects escaping output path")
+{
+    fs::path dir = project("libwithbin", true);
+    write_file(dir / "crow.toml", "[package]\nname = \"libwithbin\"\ntype = \"lib\"\n"
+                                  "[[bin]]\nname = \"cli\"\npath = \"src/cli.c\"\n");
+    write_file(dir / "src" / "cli.c",
+               "int answer(void);\nint main(void) { return answer() == 42 ? 0 : 1; }\n");
+
+    BuildOptions opts;
+    opts.bin = "cli";
+    fs::path cli_exe = build_project(dir, opts);
+    CHECK(fs::exists(cli_exe));
+
+    write_file(dir / "crow.toml", "[package]\nname = \"libwithbin\"\ntype = \"bin\"\n"
+                                  "[build]\noutput = \"../escape.exe\"\n");
+    CHECK_THROWS_AS(build_project(dir, false), Error);
+}

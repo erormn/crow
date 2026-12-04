@@ -280,3 +280,26 @@ TEST_CASE("meson_static_artifacts and meson_missing_dep_args work")
                       "meson.build:10:0: ERROR: Dependency \"zlib\" not found\n";
     CHECK(meson_missing_dep_args(log, src, {}) == std::vector<std::string>{"-Dzlib=disabled"});
 }
+
+TEST_CASE("json parser rejects excessive nesting and non-finite numbers")
+{
+    std::string deep(300, '[');
+    deep += std::string(300, ']');
+    CHECK_THROWS_AS(parse_json(deep), Error);
+    CHECK_THROWS_AS(parse_json("1e9999"), Error);
+}
+
+TEST_CASE("meson_missing_dep_args only disables dependencies failing on the same line")
+{
+    fs::path dir =
+        fs::temp_directory_path() / "crow tests" / ("meson-line-" + platform::process_id());
+    remove_tree(dir);
+    write_file(dir / "meson_options.txt",
+               "option('zlib', type : 'feature', value : 'auto')\n"
+               "option('freetype2', type : 'feature', value : 'auto')\n");
+    std::vector<std::string> args =
+        meson_missing_dep_args("Run-time dependency zlib found: YES\n"
+                               "Run-time dependency freetype2 found: NO\n",
+                               dir, {});
+    CHECK(args == std::vector<std::string>{"-Dfreetype2=disabled"});
+}

@@ -301,7 +301,8 @@ namespace crow {
                 break;
             }
         }
-        if (codemodel_file.empty() || !fs::exists(reply / codemodel_file))
+        if (codemodel_file.empty() || !is_within(reply, reply / codemodel_file) ||
+            !fs::exists(reply / codemodel_file))
             return out;
 
         Json codemodel = parse_json(read_file(reply / codemodel_file));
@@ -328,7 +329,7 @@ namespace crow {
         std::vector<std::string> static_ids;
         for (const auto &ref : configs[0].get("targets").as_array()) {
             std::string file = ref.get("jsonFile").as_string();
-            if (file.empty() || !fs::exists(reply / file))
+            if (file.empty() || !is_within(reply, reply / file) || !fs::exists(reply / file))
                 continue;
             Json target = parse_json(read_file(reply / file));
             if (target.get("type").as_string() != "STATIC_LIBRARY")
@@ -362,8 +363,8 @@ namespace crow {
             const Json &target = targets_by_id.at(id);
             for (const auto &art : target.get("artifacts").as_array()) {
                 std::string rel = art.get("path").as_string();
-                if (!rel.empty()) {
-                    fs::path full = build_dir / rel;
+                if (!rel.empty() && is_within(build_dir, build_dir / rel)) {
+                    fs::path full = (build_dir / rel).lexically_normal();
                     out.artifacts.push_back(full);
                     add_unique(out.lib_order, full.filename().string());
                 }
@@ -372,6 +373,7 @@ namespace crow {
                 for (const auto &def : cg.get("defines").as_array()) {
                     std::string d = def.get("define").as_string();
                     if (d.empty() || d == "NDEBUG" ||
+                        d.find_first_of("\r\n\0", 0, 3) != std::string::npos ||
                         (d.size() >= 8 && d.compare(d.size() - 8, 8, "_EXPORTS") == 0))
                         continue;
                     if (d.find("STATIC") != std::string::npos ||

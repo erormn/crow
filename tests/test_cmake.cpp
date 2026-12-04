@@ -98,3 +98,21 @@ TEST_CASE("read_cmake_preset_args resolves inheritance and cacheVariables")
     CHECK(recipe_args("openal-soft") ==
           std::vector<std::string>{"-DCMAKE_CXX_FLAGS=-Dnonblocking=__crow_no_nb"});
 }
+
+TEST_CASE("read_cmake_file_api ignores path traversal in jsonFile and artifacts")
+{
+    fs::path dir =
+        fs::temp_directory_path() / "crow tests" / ("cmake-trav-" + platform::process_id());
+    remove_tree(dir);
+    write_file(dir / ".cmake" / "api" / "v1" / "reply" / "index-1.json",
+               "{\"objects\":[{\"kind\":\"codemodel\",\"jsonFile\":\"codemodel.json\"}]}");
+    write_file(dir / ".cmake" / "api" / "v1" / "reply" / "codemodel.json",
+               "{\"configurations\":[{\"targets\":[{\"jsonFile\":\"../../outside.json\"},"
+               "{\"jsonFile\":\"target-a.json\"}]}]}");
+    write_file(dir / ".cmake" / "api" / "v1" / "reply" / "target-a.json",
+               "{\"id\":\"a\",\"name\":\"a\",\"type\":\"STATIC_LIBRARY\","
+               "\"artifacts\":[{\"path\":\"../../evil.a\"}]}");
+
+    CMakeFileApi api = read_cmake_file_api(dir);
+    CHECK(api.artifacts.empty());
+}

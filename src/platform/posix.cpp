@@ -20,6 +20,8 @@
     #include <mach-o/dyld.h>
 #endif
 
+extern char **environ;
+
 namespace crow {
     namespace {
 
@@ -36,6 +38,28 @@ namespace crow {
                     out += c;
             }
             return out + "'";
+        }
+
+        std::string resolve_exe_in_path(const std::string &prog, const std::string &path_env)
+        {
+            if (prog.find('/') != std::string::npos)
+                return prog;
+            size_t start = 0;
+            while (start <= path_env.size()) {
+                size_t end = path_env.find(':', start);
+                if (end == std::string::npos)
+                    end = path_env.size();
+                std::string dir = end == start ? "." : path_env.substr(start, end - start);
+                std::string cand = dir + "/" + prog;
+                struct stat st{};
+                if (access(cand.c_str(), X_OK) == 0 && stat(cand.c_str(), &st) == 0 &&
+                    !S_ISDIR(st.st_mode))
+                    return cand;
+                if (end == path_env.size())
+                    break;
+                start = end + 1;
+            }
+            return prog;
         }
 
     }
@@ -77,15 +101,15 @@ namespace crow {
             std::string buf(size, '\0');
             if (_NSGetExecutablePath(buf.data(), &size) == 0)
                 return fs::canonical(fs::path(buf.c_str()));
-            return {};
+            throw Error("cannot determine executable path");
 #else
             std::string buf(4096, '\0');
             ssize_t len = readlink("/proc/self/exe", buf.data(), buf.size() - 1);
-            if (len > 0) {
+            if (len > 0 && static_cast<size_t>(len) < buf.size() - 1) {
                 buf.resize(static_cast<size_t>(len));
                 return fs::path(buf);
             }
-            return {};
+            throw Error("cannot determine executable path");
 #endif
         }
 
@@ -217,6 +241,8 @@ namespace crow {
             if (!xdg.empty())
                 return fs::path(xdg) / "crow";
             std::string home = environment_variable("HOME");
+            if (home.empty())
+                return fs::temp_directory_path() / "crow";
 #ifdef __APPLE__
             return fs::path(home) / "Library" / "Caches" / "crow";
 #else
@@ -358,6 +384,36 @@ namespace crow {
                 argv.push_back(const_cast<char *>(a.c_str()));
             argv.push_back(nullptr);
 
+            std::vector<std::string> env_strings;
+            std::vector<char *> envp;
+            std::string resolved_exe;
+            if (!cmd.env.empty()) {
+                std::map<std::string, std::string> env_map;
+                if (environ) {
+                    for (char **e = environ; *e; ++e) {
+                        std::string entry(*e);
+                        size_t eq = entry.find('=');
+                        if (eq != std::string::npos)
+                            env_map[entry.substr(0, eq)] = entry.substr(eq + 1);
+                    }
+                }
+                for (const auto &[k, v] : cmd.env) {
+                    if (v.empty())
+                        env_map.erase(k);
+                    else
+                        env_map[k] = v;
+                }
+                std::string path_env = env_map.count("PATH") ? env_map["PATH"] : "";
+                resolved_exe = resolve_exe_in_path(cmd.argv[0], path_env);
+                env_strings.reserve(env_map.size());
+                envp.reserve(env_map.size() + 1);
+                for (const auto &[k, v] : env_map) {
+                    env_strings.push_back(k + "=" + v);
+                    envp.push_back(const_cast<char *>(env_strings.back().c_str()));
+                }
+                envp.push_back(nullptr);
+            }
+
             static std::mutex spawn_mu;
             int pipefd[2] = {-1, -1};
             pid_t pid = -1;
@@ -389,13 +445,10 @@ namespace crow {
                 }
                 if (!cmd.cwd.empty() && chdir(cmd.cwd.c_str()) != 0)
                     _exit(127);
-                for (const auto &[k, v] : cmd.env) {
-                    if (v.empty())
-                        unsetenv(k.c_str());
-                    else
-                        setenv(k.c_str(), v.c_str(), 1);
-                }
-                execvp(argv[0], argv.data());
+                if (!cmd.env.empty())
+                    execve(resolved_exe.c_str(), argv.data(), envp.data());
+                else
+                    execvp(argv[0], argv.data());
                 _exit(127);
             }
 
