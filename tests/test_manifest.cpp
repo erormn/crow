@@ -1,4 +1,5 @@
 #include "manifest.hpp"
+#include "platform/platform.hpp"
 #include "util.hpp"
 #include <doctest/doctest.h>
 
@@ -6,7 +7,8 @@ using namespace crow;
 
 static fs::path manifest_with(const std::string &body)
 {
-    fs::path file = fs::temp_directory_path() / "crow tests" / "manifest" / "crow.toml";
+    fs::path file = fs::temp_directory_path() / "crow tests" /
+                    ("manifest-" + platform::process_id()) / "crow.toml";
     write_file(file, "[package]\nname = \"app\"\n" + body);
     return file;
 }

@@ -10,7 +10,7 @@ using namespace crow;
 
 static fs::path base()
 {
-    return fs::temp_directory_path() / "crow tests" / "deps";
+    return fs::temp_directory_path() / "crow tests" / ("deps-" + platform::process_id());
 }
 
 static void git(const fs::path &repo, std::vector<std::string> args)
