@@ -46,7 +46,7 @@ namespace {
                 dir /= name;
             crow::init_project(dir, name, lib);
             std::cout << "[init] " << name << "\n  Created project in " << dir.string()
-                      << "\n  Next: crow build\n";
+                      << "\n  Done\n";
             return 0;
         }
 
