@@ -1,9 +1,13 @@
 #include "build.hpp"
 #include "manifest.hpp"
 #include "platform/platform.hpp"
+#include "report.hpp"
 #include "util.hpp"
 #include <algorithm>
-#include <cstdlib>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
 #include <vector>
 
 namespace crow {
@@ -34,7 +38,7 @@ namespace crow {
 
     }
 
-    void build_project(const fs::path &root, bool release)
+    void build_project(const fs::path &root, bool release, bool verbose)
     {
         Manifest m = load_manifest(root / "crow.toml");
         if (!m.deps.empty())
@@ -49,8 +53,8 @@ namespace crow {
             throw Error("no .c files under src/");
         std::sort(sources.begin(), sources.end());
 
-        const char *env_cc = std::getenv("CC");
-        std::string cc = env_cc && *env_cc ? env_cc : platform::default_compiler();
+        std::string env_cc = platform::environment_variable("CC");
+        std::string cc = env_cc.empty() ? platform::default_compiler() : env_cc;
         bool lib = m.type == "lib";
         std::string output = m.name + (lib ? platform::library_suffix() : platform::exe_suffix());
         fs::path outdir = fs::path("target") / (release ? "release" : "debug");
@@ -78,7 +82,43 @@ namespace crow {
         write_file(root / file, ninja);
         if (lib)
             fs::remove(root / outdir / output);
-        run_checked({{"ninja", "-f", file.generic_string()}, root, {}}, {}, "building " + m.name);
+        Command command{{"ninja", "-f", file.generic_string()}, root, {}};
+        if (verbose) {
+            command.argv.push_back("-v");
+            std::cout << platform::command_line(command) << std::endl;
+            run_checked(command, {}, "building " + m.name);
+            return;
+        }
+
+        bool tty = platform::is_terminal();
+        bool color = tty && platform::environment_variable("NO_COLOR").empty();
+        std::string profile = release ? "release" : "debug";
+        TaskView view(std::cout, "[build] " + m.name + " (" + profile + ")", tty, color,
+                      platform::terminal_width());
+        NinjaReport report(view);
+        auto start = std::chrono::steady_clock::now();
+        fs::path log = root / outdir / "build.log";
+        std::ofstream log_file(log, std::ios::binary);
+        int code = run_piped(command, [&](const std::string &chunk) {
+            log_file << chunk;
+            report.feed(chunk);
+        });
+        report.flush();
+
+        char took[32];
+        std::snprintf(
+            took, sizeof took, "%.1fs",
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        std::string counts = "Built " + std::to_string(report.units()) + " units, " +
+                             std::to_string(report.warnings()) + " warnings";
+        if (code == 0)
+            view.summary({counts, std::string("Done (in ") + took + ")",
+                          "Output: " + (outdir / output).generic_string()});
+        view.finish(code == 0);
+        std::cout << report.diagnostics() << std::flush;
+        if (code != 0)
+            throw Error("building " + m.name + " failed\n  Command: " +
+                        platform::command_line(command) + "\n  Log: " + log.string());
     }
 
 }

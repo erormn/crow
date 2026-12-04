@@ -14,6 +14,23 @@ namespace crow {
         return platform::spawn(cmd, &out, true);
     }
 
+    int run_piped(const Command &cmd, const std::function<void(const std::string &)> &on_output)
+    {
+        struct Forward : std::streambuf {
+                const std::function<void(const std::string &)> &call;
+                explicit Forward(const std::function<void(const std::string &)> &c) : call(c)
+                {
+                }
+                std::streamsize xsputn(const char *data, std::streamsize size) override
+                {
+                    call(std::string(data, (size_t)size));
+                    return size;
+                }
+        } forward(on_output);
+        std::ostream out(&forward);
+        return platform::spawn(cmd, &out, true);
+    }
+
     std::string capture(const Command &cmd)
     {
         std::ostringstream out;

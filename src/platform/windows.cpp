@@ -68,6 +68,30 @@ namespace crow {
 
     namespace platform {
 
+        bool is_terminal()
+        {
+            HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+            DWORD mode = 0;
+            if (!GetConsoleMode(out, &mode))
+                return false;
+            return SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+        }
+
+        int terminal_width()
+        {
+            CONSOLE_SCREEN_BUFFER_INFO info;
+            if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info))
+                return 80;
+            return info.srWindow.Right - info.srWindow.Left + 1;
+        }
+
+        std::string environment_variable(const char *name)
+        {
+            char buffer[32767];
+            DWORD size = GetEnvironmentVariableA(name, buffer, sizeof buffer);
+            return size && size < sizeof buffer ? std::string(buffer, size) : std::string();
+        }
+
         std::string default_compiler()
         {
             return "clang";

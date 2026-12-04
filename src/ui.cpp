@@ -53,6 +53,15 @@ namespace crow {
             draw("running", "33");
     }
 
+    void TaskView::summary(const std::vector<std::string> &lines)
+    {
+        tail_.clear();
+        for (const auto &text : lines)
+            tail_.push_back(clean(text, width_ - 3));
+        while (tail_.size() > 5)
+            tail_.pop_front();
+    }
+
     void TaskView::finish(bool ok)
     {
         draw(ok ? "done" : "failed", ok ? "32" : "31");
@@ -75,7 +84,7 @@ namespace crow {
         else
             out_ << title << gap << state << '\n';
 
-        size_t body = std::max<size_t>(tail_.size(), 2);
+        size_t body = std::max<size_t>({tail_.size(), 2, (size_t)std::max(drawn_ - 1, 0)});
         for (size_t i = 0; i < body; ++i) {
             out_ << erase;
             if (i < tail_.size())

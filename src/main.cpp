@@ -14,7 +14,7 @@ namespace {
                      "       crow add <name> --git <url> (--tag <t> | --rev <r>)\n"
                      "       crow add <name> --url <url> --sha256 <hash>\n"
                      "       crow remove <name>\n"
-                     "       crow build [--release]\n"
+                     "       crow build [--release] [--verbose]\n"
                      "       crow clean\n";
         return 2;
     }
@@ -43,6 +43,8 @@ namespace {
             else
                 dir /= name;
             crow::init_project(dir, name, lib);
+            std::cout << "[init] " << name << "\n  Created project in " << dir.string()
+                      << "\n  Next: crow build\n";
             return 0;
         }
 
@@ -63,24 +65,36 @@ namespace {
             if (!crow::valid_name(dep.name))
                 throw crow::Error("invalid dependency name '" + dep.name + "'");
             crow::add_dependency("crow.toml", dep);
+            std::cout << "[add] " << dep.name << "\n  Recorded in crow.toml\n"
+                      << "  Building dependencies is not supported yet\n";
             return 0;
         }
 
         if (command == "remove" && args.size() == 2) {
             crow::remove_dependency("crow.toml", args[1]);
+            std::cout << "[remove] " << args[1] << "\n  Removed from crow.toml\n  Done\n";
             return 0;
         }
 
-        if (command == "build" &&
-            (args.size() == 1 || (args.size() == 2 && args[1] == "--release"))) {
-            crow::build_project(fs::current_path(), args.size() == 2);
+        if (command == "build") {
+            bool release = false, verbose = false;
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--release")
+                    release = true;
+                else if (args[i] == "--verbose")
+                    verbose = true;
+                else
+                    return usage();
+            }
+            crow::build_project(fs::current_path(), release, verbose);
             return 0;
         }
 
         if (command == "clean" && args.size() == 1) {
             if (!fs::exists("crow.toml"))
                 throw crow::Error("no crow.toml here");
-            fs::remove_all("target");
+            auto removed = fs::remove_all("target");
+            std::cout << "[clean]\n  Removed " << removed << " files and folders\n  Done\n";
             return 0;
         }
 
