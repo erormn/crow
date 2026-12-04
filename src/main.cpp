@@ -1,0 +1,84 @@
+#include "init.hpp"
+#include "manifest.hpp"
+#include "util.hpp"
+#include <iostream>
+#include <map>
+#include <vector>
+
+namespace {
+
+    int usage()
+    {
+        std::cerr << "usage: crow init [name] [--lib]\n"
+                     "       crow add <name> --git <url> (--tag <t> | --rev <r>)\n"
+                     "       crow add <name> --url <url> --sha256 <hash>\n"
+                     "       crow remove <name>\n";
+        return 2;
+    }
+
+    int dispatch(const std::vector<std::string> &args)
+    {
+        namespace fs = std::filesystem;
+        if (args.empty())
+            return usage();
+        const std::string &command = args[0];
+
+        if (command == "init") {
+            std::string name;
+            bool lib = false;
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--lib")
+                    lib = true;
+                else if (name.empty() && args[i].rfind("-", 0) != 0)
+                    name = args[i];
+                else
+                    return usage();
+            }
+            fs::path dir = fs::current_path();
+            if (name.empty())
+                name = dir.filename().string();
+            else
+                dir /= name;
+            crow::init_project(dir, name, lib);
+            return 0;
+        }
+
+        if (command == "add" && args.size() >= 2) {
+            crow::Dependency dep;
+            dep.name = args[1];
+            std::map<std::string, std::string *> flags = {{"--git", &dep.git},
+                                                          {"--tag", &dep.tag},
+                                                          {"--rev", &dep.rev},
+                                                          {"--url", &dep.url},
+                                                          {"--sha256", &dep.sha256}};
+            for (size_t i = 2; i < args.size(); i += 2) {
+                auto flag = flags.find(args[i]);
+                if (flag == flags.end() || i + 1 >= args.size())
+                    return usage();
+                *flag->second = args[i + 1];
+            }
+            if (!crow::valid_name(dep.name))
+                throw crow::Error("invalid dependency name '" + dep.name + "'");
+            crow::add_dependency("crow.toml", dep);
+            return 0;
+        }
+
+        if (command == "remove" && args.size() == 2) {
+            crow::remove_dependency("crow.toml", args[1]);
+            return 0;
+        }
+
+        return usage();
+    }
+
+}
+
+int main(int argc, char **argv)
+{
+    try {
+        return dispatch({argv + 1, argv + argc});
+    } catch (const std::exception &e) {
+        std::cerr << "error: " << e.what() << '\n';
+        return 1;
+    }
+}

@@ -1,0 +1,172 @@
+#include "manifest.hpp"
+#include "util.hpp"
+#include <algorithm>
+#include <sstream>
+#include <toml++/toml.hpp>
+
+namespace crow {
+
+    namespace {
+
+        toml::table parse(const std::string &text, const fs::path &file)
+        {
+            try {
+                return toml::parse(text);
+            } catch (const toml::parse_error &e) {
+                throw Error(file.string() + ":" + std::to_string(e.source().begin.line) + ": " +
+                            std::string(e.description()));
+            }
+        }
+
+        std::string text_of(const toml::table &t, const char *key, const std::string &fallback = "")
+        {
+            const toml::node *node = t.get(key);
+            if (!node)
+                return fallback;
+            if (auto value = node->value<std::string>())
+                return *value;
+            throw Error(std::string("'") + key + "' must be a string");
+        }
+
+        std::vector<std::string> list_of(const toml::table &t, const char *key)
+        {
+            std::vector<std::string> out;
+            const toml::node *node = t.get(key);
+            if (!node)
+                return out;
+            const toml::array *array = node->as_array();
+            if (!array)
+                throw Error(std::string("'") + key + "' must be an array of strings");
+            for (const auto &item : *array) {
+                auto value = item.value<std::string>();
+                if (!value)
+                    throw Error(std::string("'") + key + "' must be an array of strings");
+                out.push_back(*value);
+            }
+            return out;
+        }
+
+        Dependency dependency(const std::string &name, const toml::table &t)
+        {
+            auto fail = [&](const std::string &why) -> void {
+                throw Error("dependency '" + name + "': " + why);
+            };
+            if (!valid_name(name))
+                fail("invalid name");
+            Dependency d;
+            d.name = name;
+            d.git = text_of(t, "git");
+            d.tag = text_of(t, "tag");
+            d.rev = text_of(t, "rev");
+            d.url = text_of(t, "url");
+            d.sha256 = text_of(t, "sha256");
+            d.build_system = text_of(t, "build-system");
+            d.configure_args = list_of(t, "configure-args");
+            d.build_args = list_of(t, "build-args");
+            d.libs = list_of(t, "libs");
+            d.include_dirs = list_of(t, "include-dirs");
+            if (d.git.empty() == d.url.empty())
+                fail("set exactly one of 'git' or 'url'");
+            if (!d.git.empty() && d.tag.empty() == d.rev.empty())
+                fail("'git' needs exactly one of 'tag' or 'rev'");
+            if (!d.url.empty() && d.sha256.empty())
+                fail("'url' needs 'sha256'");
+            if (!d.build_system.empty() && d.build_system != "cmake" && d.build_system != "make" &&
+                d.build_system != "autotools")
+                fail("'build-system' must be cmake, make or autotools");
+            return d;
+        }
+
+        std::string quoted(const std::string &value)
+        {
+            std::ostringstream out;
+            out << toml::value<std::string>{value};
+            return out.str();
+        }
+
+    }
+
+    Manifest load_manifest(const fs::path &file)
+    {
+        toml::table root = parse(read_file(file), file);
+        const toml::table *package = root["package"].as_table();
+        if (!package)
+            throw Error(file.string() + ": missing [package]");
+
+        Manifest m;
+        m.name = text_of(*package, "name");
+        m.type = text_of(*package, "type", "bin");
+        m.c_standard = text_of(*package, "c-standard", "c17");
+        if (!valid_name(m.name))
+            throw Error(file.string() + ": invalid package name");
+        if (m.type != "bin" && m.type != "lib")
+            throw Error(file.string() + ": 'type' must be bin or lib");
+
+        if (const toml::table *deps = root["dependencies"].as_table()) {
+            std::vector<std::pair<toml::source_position, Dependency>> found;
+            for (const auto &[key, node] : *deps) {
+                std::string name(key.str());
+                const toml::table *t = node.as_table();
+                if (!t)
+                    throw Error("dependency '" + name + "' must be a table");
+                found.push_back({t->source().begin, dependency(name, *t)});
+            }
+            std::sort(found.begin(), found.end(),
+                      [](const auto &a, const auto &b) { return a.first < b.first; });
+            for (auto &entry : found)
+                m.deps.push_back(std::move(entry.second));
+        }
+        return m;
+    }
+
+    void add_dependency(const fs::path &file, const Dependency &dep)
+    {
+        for (const auto &existing : load_manifest(file).deps)
+            if (existing.name == dep.name)
+                throw Error("dependency '" + dep.name + "' already exists");
+
+        std::string block = "\n[dependencies." + dep.name + "]\n";
+        auto field = [&](const char *key, const std::string &value) {
+            if (!value.empty())
+                block += std::string(key) + " = " + quoted(value) + "\n";
+        };
+        field("git", dep.git);
+        field("tag", dep.tag);
+        field("rev", dep.rev);
+        field("url", dep.url);
+        field("sha256", dep.sha256);
+
+        toml::table check = parse(block, file);
+        const toml::table *t = check["dependencies"][dep.name].as_table();
+        dependency(dep.name, *t);
+        write_file(file, read_file(file) + block);
+    }
+
+    void remove_dependency(const fs::path &file, const std::string &name)
+    {
+        std::istringstream in(read_file(file));
+        std::string line, out, blank;
+        bool inside = false, found = false;
+        const std::string header = "[dependencies." + name;
+        while (std::getline(in, line)) {
+            size_t start = line.find_first_not_of(" \t");
+            if (start != std::string::npos && line[start] == '[') {
+                std::string rest = line.substr(start);
+                inside = rest.rfind(header + "]", 0) == 0 || rest.rfind(header + ".", 0) == 0;
+                found = found || inside;
+            }
+            if (inside)
+                continue;
+            if (line.empty() || line == "\r") {
+                blank += line + "\n";
+                continue;
+            }
+            out += blank + line + "\n";
+            blank.clear();
+        }
+        if (!found)
+            throw Error("no [dependencies." + name + "] section in " + file.string());
+        write_file(file, out);
+    }
+
+}
