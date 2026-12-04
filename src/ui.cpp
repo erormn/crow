@@ -76,6 +76,15 @@ namespace crow {
         out_.flush();
     }
 
+    void TaskView::clear()
+    {
+        if (tty_ && drawn_) {
+            out_ << "\x1b[" << drawn_ << "A\x1b[J";
+            drawn_ = 0;
+            out_.flush();
+        }
+    }
+
     void TaskView::collapse(const std::string &label, const std::string &detail)
     {
         if (tty_ && drawn_)

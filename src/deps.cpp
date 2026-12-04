@@ -403,6 +403,7 @@ namespace crow {
                 fs::path build = work / "crow-build";
                 write_cmake_api_query(build);
                 std::string env_cc = platform::environment_variable("CC");
+                std::string cc_override = cc != platform::default_compiler() ? cc : env_cc;
                 Command configure{
                     {"cmake", "-S", work.generic_string(), "-B", build.generic_string(), "-G",
                      "Ninja", "-DCMAKE_INSTALL_PREFIX=" + to, "-DCMAKE_PREFIX_PATH=" + paths,
@@ -412,7 +413,7 @@ namespace crow {
                      std::string("-DCMAKE_BUILD_TYPE=") + (release ? "Release" : "Debug")},
                     {},
                     {}};
-                add(configure, platform::cmake_toolchain(env_cc));
+                add(configure, platform::cmake_toolchain(cc_override));
                 add(configure, recipe_args(dep.name));
                 std::set<std::string> keep;
                 for (const auto &arg : dep.configure_args)
@@ -735,7 +736,9 @@ namespace crow {
                 lock[dep.name] = old[dep.name];
 
         std::string env_cc = platform::environment_variable("CC");
-        std::string cc = env_cc.empty() ? platform::default_compiler() : env_cc;
+        std::string cc = !manifest.build.cc.empty()
+                             ? manifest.build.cc
+                             : (env_cc.empty() ? platform::default_compiler() : env_cc);
         fs::path deps = fs::absolute(root) / "target" / (release ? "release" : "debug") / "deps";
         std::vector<fs::path> earlier;
         std::string chain = cc + " toolchain 3";
@@ -743,7 +746,20 @@ namespace crow {
 
         for (const auto &dep : manifest.deps) {
             ++index;
-            fs::path source = fetch(dep, lock);
+            bool tty = platform::is_terminal();
+            bool color = tty && platform::environment_variable("NO_COLOR").empty();
+            TaskView prep(std::cout,
+                          "[" + std::to_string(index) + "/" + std::to_string(manifest.deps.size()) +
+                              "] " + dep.name,
+                          tty && !verbose, color, platform::terminal_width());
+            fs::path source;
+            try {
+                prep.line("Fetching...");
+                source = fetch(dep, lock);
+            } catch (...) {
+                prep.clear();
+                throw;
+            }
             save_lock(root / "crow.lock", lock);
             fs::path inside = build_root(source, dep.name);
             std::string system = detect(source / inside, dep);
@@ -758,6 +774,7 @@ namespace crow {
             fs::path prefix = deps / dep.name;
             fs::path stamp = deps / (dep.name + ".stamp");
             if (fs::exists(stamp) && read_file(stamp) == chain) {
+                prep.clear();
                 ++result.up_to_date;
             } else {
                 fs::path work = deps / (dep.name + ".src");
@@ -766,6 +783,7 @@ namespace crow {
                 remove_tree(work);
                 fs::create_directories(deps);
                 if (system == "none") {
+                    prep.clear();
                     auto began = std::chrono::steady_clock::now();
                     install_headers(source, prefix);
                     std::string timed = done_line(began);
@@ -773,15 +791,15 @@ namespace crow {
                         !dep.tag.empty()
                             ? dep.tag
                             : (dep.rev.empty() ? lock[dep.name].resolved : dep.rev).substr(0, 10);
-                    bool color = platform::is_terminal() &&
-                                 platform::environment_variable("NO_COLOR").empty();
                     TaskView view(std::cout, "", false, color, platform::terminal_width());
                     view.collapse("[" + std::to_string(index) + "/" +
                                       std::to_string(manifest.deps.size()) + "] " + dep.name + " " +
                                       version,
                                   "(" + timed.substr(timed.find("in ")));
                 } else {
+                    prep.replace("Copying source...");
                     copy_source_tree(source, work);
+                    prep.clear();
                     Steps steps("[build " + std::to_string(index) + "/" +
                                     std::to_string(manifest.deps.size()) + "] " + dep.name + " (" +
                                     system + ")",
@@ -806,6 +824,8 @@ namespace crow {
                                std::to_string(manifest.deps.size()) + "] " + dep.name + version);
                 }
                 write_file(stamp, chain);
+                if (system != "none")
+                    remove_tree(work);
             }
             collect(dep, prefix, system == "none" || fs::exists(prefix / ".headers-only"), result);
             earlier.push_back(prefix);

@@ -81,14 +81,51 @@ namespace crow {
         std::string resolved = wanted;
         try {
             if (is_git) {
-                run_checked({{"git", "clone", "--quiet", "-c", "core.autocrlf=false", source,
-                              partial.string()},
-                             {},
-                             {}},
-                            log, what);
                 Dependency picked = dep;
                 if (wanted.empty() && dep.tag.empty() && dep.rev.empty())
                     pick_latest(picked);
+
+                bool cloned = false;
+                if (!picked.tag.empty() && wanted.empty()) {
+                    std::ofstream out(log, std::ios::binary | std::ios::app);
+                    cloned = run_piped({{"git", "clone", "--depth", "1", "--branch", picked.tag,
+                                         "--single-branch", "--quiet", "-c", "core.autocrlf=false",
+                                         source, partial.string()},
+                                        {},
+                                        {}},
+                                       [&](const std::string &chunk) { out << chunk; }) == 0;
+                    if (!cloned)
+                        remove_tree(partial);
+                } else {
+                    std::string sha = !wanted.empty() ? wanted : picked.rev;
+                    if (!sha.empty()) {
+                        std::ofstream out(log, std::ios::binary | std::ios::app);
+                        auto sink = [&](const std::string &chunk) { out << chunk; };
+                        bool ok = run_piped({{"git", "init", "--quiet", partial.string()}, {}, {}},
+                                            sink) == 0 &&
+                                  run_piped({{"git", "-C", partial.string(), "remote", "add",
+                                              "origin", source},
+                                             {},
+                                             {}},
+                                            sink) == 0 &&
+                                  run_piped({{"git", "-C", partial.string(), "fetch", "--depth",
+                                              "1", "--quiet", "origin", sha},
+                                             {},
+                                             {}},
+                                            sink) == 0;
+                        if (ok) {
+                            cloned = true;
+                        } else {
+                            remove_tree(partial);
+                        }
+                    }
+                }
+                if (!cloned)
+                    run_checked({{"git", "clone", "--quiet", "-c", "core.autocrlf=false", source,
+                                  partial.string()},
+                                 {},
+                                 {}},
+                                log, what);
                 std::string target = !wanted.empty()      ? wanted
                                      : picked.tag.empty() ? picked.rev
                                                           : "refs/tags/" + picked.tag;
@@ -104,10 +141,19 @@ namespace crow {
                 resolved.erase(resolved.find_last_not_of(" \r\n") + 1);
                 run_checked({{"git", "checkout", "--quiet", "--detach", resolved}, partial, {}},
                             log, what);
-                run_checked({{"git", "submodule", "update", "--init", "--recursive", "--quiet"},
+                {
+                    std::ofstream out(log, std::ios::binary | std::ios::app);
+                    if (run_piped({{"git", "submodule", "update", "--init", "--recursive",
+                                    "--depth", "1", "--quiet"},
+                                   partial,
+                                   {}},
+                                  [&](const std::string &chunk) { out << chunk; }) != 0)
+                        run_checked(
+                            {{"git", "submodule", "update", "--init", "--recursive", "--quiet"},
                              partial,
                              {}},
                             log, what);
+                }
                 remove_tree(partial / ".git");
             } else {
                 run_checked({{"curl", "-fsSL", "-o", archive.string(), source}, {}, {}}, log, what);
