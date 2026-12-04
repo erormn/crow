@@ -7,7 +7,12 @@ FetchContent_Declare(doctest GIT_REPOSITORY https://github.com/doctest/doctest G
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 FetchContent_MakeAvailable(doctest)
 
-add_library(crowcore STATIC src/process.cpp)
+if(WIN32)
+  set(CROW_PLATFORM src/platform/windows.cpp)
+else()
+  message(FATAL_ERROR "Crow currently supports Windows only")
+endif()
+add_library(crowcore STATIC src/process.cpp ${CROW_PLATFORM})
 target_include_directories(crowcore PUBLIC src)
 
 enable_testing()

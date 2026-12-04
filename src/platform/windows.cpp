@@ -1,0 +1,113 @@
+#include "platform.hpp"
+
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <ostream>
+
+namespace crow {
+namespace {
+
+std::wstring widen(const std::string& s) {
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w(n, 0);
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+    return w;
+}
+
+std::string quote(const std::string& arg) {
+    if (!arg.empty() && arg.find_first_of(" \t\n\"") == std::string::npos) return arg;
+    std::string out = "\"";
+    size_t slashes = 0;
+    for (char c : arg) {
+        if (c == '\\') {
+            ++slashes;
+            continue;
+        }
+        out.append(c == '"' ? slashes * 2 + 1 : slashes, '\\');
+        slashes = 0;
+        out += c;
+    }
+    out.append(slashes * 2, '\\');
+    return out + "\"";
+}
+
+std::wstring environment(const std::map<std::string, std::string>& extra) {
+    struct Less {
+        bool operator()(const std::wstring& a, const std::wstring& b) const {
+            return _wcsicmp(a.c_str(), b.c_str()) < 0;
+        }
+    };
+    std::map<std::wstring, std::wstring, Less> vars;
+    wchar_t* block = GetEnvironmentStringsW();
+    for (wchar_t* p = block; *p; p += wcslen(p) + 1) {
+        std::wstring entry = p;
+        size_t eq = entry.find(L'=', 1);
+        if (eq != std::wstring::npos) vars[entry.substr(0, eq)] = entry.substr(eq + 1);
+    }
+    FreeEnvironmentStringsW(block);
+    for (const auto& [k, v] : extra) vars[widen(k)] = widen(v);
+
+    std::wstring out;
+    for (const auto& [k, v] : vars) out += k + L"=" + v + L'\0';
+    out += L'\0';
+    return out;
+}
+
+}
+
+namespace platform {
+
+std::string command_line(const Command& cmd) {
+    std::string line;
+    for (const auto& a : cmd.argv) line += (line.empty() ? "" : " ") + quote(a);
+    return line;
+}
+
+int spawn(const Command& cmd, std::ostream* sink, bool merge_stderr) {
+    if (cmd.argv.empty()) throw Error("empty command");
+
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE read = nullptr, write = nullptr;
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    if (sink) {
+        if (!CreatePipe(&read, &write, &sa, 0)) throw Error("cannot create a pipe");
+        SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        si.hStdOutput = write;
+        si.hStdError = merge_stderr ? write : GetStdHandle(STD_ERROR_HANDLE);
+    }
+
+    std::wstring line = widen(command_line(cmd));
+    std::wstring env = environment(cmd.env);
+    std::wstring cwd = cmd.cwd.wstring();
+    PROCESS_INFORMATION pi{};
+    BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
+                                  CREATE_UNICODE_ENVIRONMENT, env.data(),
+                                  cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
+    if (write) CloseHandle(write);
+    if (!started) {
+        if (read) CloseHandle(read);
+        if (sink) *sink << "cannot start " << cmd.argv[0] << "\n";
+        return 127;
+    }
+
+    if (sink) {
+        char buffer[4096];
+        DWORD got = 0;
+        while (ReadFile(read, buffer, sizeof buffer, &got, nullptr) && got) sink->write(buffer, got);
+        CloseHandle(read);
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
+}
+}
