@@ -49,6 +49,11 @@ namespace crow {
         return std::to_string(count) + " " + word + (count == 1 ? "" : "s");
     }
 
+    std::string dependencies(int count)
+    {
+        return std::to_string(count) + (count == 1 ? " dependency" : " dependencies");
+    }
+
     std::string restyle(const std::string &line)
     {
         std::string progress, rest = line;
@@ -190,8 +195,20 @@ namespace crow {
             view_.line("(" + std::to_string(current) + "/" + std::to_string(total) + ") " + what);
             return;
         }
-        if (line == "ninja: no work to do.")
+        if (command_next_) {
+            command_next_ = false;
             return;
+        }
+        if (line.rfind("FAILED: ", 0) == 0) {
+            command_next_ = true;
+            return;
+        }
+        if (line.rfind("ninja: ", 0) == 0 ||
+            (line.size() > 11 && line[0] >= '0' && line[0] <= '9' &&
+             line.find(" generated.") != std::string::npos))
+            return;
+        if (line.find("error:") != std::string::npos)
+            ++errors_;
         if (line.find("warning:") != std::string::npos)
             ++warnings_;
         diagnostics_ += line + "\n";
@@ -206,6 +223,11 @@ namespace crow {
     int NinjaReport::warnings() const
     {
         return warnings_;
+    }
+
+    int NinjaReport::errors() const
+    {
+        return errors_;
     }
 
     const std::string &NinjaReport::diagnostics() const

@@ -39,7 +39,7 @@ namespace crow {
 
     }
 
-    void build_project(const fs::path &root, bool release, bool verbose)
+    fs::path build_project(const fs::path &root, bool release, bool verbose)
     {
         Manifest m = load_manifest(root / "crow.toml");
 
@@ -104,7 +104,7 @@ namespace crow {
             command.argv.push_back("-v");
             std::cout << platform::command_line(command) << std::endl;
             run_checked(command, {}, "building " + m.name);
-            return;
+            return root / outdir / output;
         }
 
         bool tty = platform::is_terminal();
@@ -124,13 +124,19 @@ namespace crow {
         std::string counts = "Built " + counted(report.units(), "unit") + ", " +
                              counted(report.warnings(), "warning");
         if (code == 0)
-            view.summary({counts, done_line(start) + ", " + std::to_string(deps.up_to_date) +
-                                      " dependencies up to date"});
+            view.summary(
+                {counts, done_line(start) + ", " + dependencies(deps.up_to_date) + " up to date"});
+        else
+            view.summary(
+                {counted(report.errors(), "error") + ", " + counted(report.warnings(), "warning"),
+                 failed_line(start)});
         view.finish(code == 0);
-        std::cout << report.diagnostics() << std::flush;
+        if (!report.diagnostics().empty())
+            std::cout << "\n" << report.diagnostics() << "\n" << std::flush;
         if (code != 0)
-            throw Error("building " + m.name + " failed\n  Command: " +
-                        platform::command_line(command) + "\n  Log: " + log.string());
+            throw Error("building " + m.name + " failed\n  Log: " +
+                        log.lexically_proximate(fs::current_path()).generic_string());
+        return root / outdir / output;
     }
 
 }

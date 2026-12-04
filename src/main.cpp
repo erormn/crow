@@ -3,6 +3,7 @@
 #include "init.hpp"
 #include "manifest.hpp"
 #include "platform/platform.hpp"
+#include "process.hpp"
 #include "report.hpp"
 #include "util.hpp"
 #include <iostream>
@@ -32,6 +33,7 @@ namespace {
                      "       crow add <name> --url <url> --sha256 <hash>\n"
                      "       crow remove <name>\n"
                      "       crow build [--release] [--verbose]\n"
+                     "       crow run [--release] [-- args]\n"
                      "       crow clean\n"
                      "       crow update [name]\n";
         return 2;
@@ -112,6 +114,24 @@ namespace {
             }
             crow::build_project(fs::current_path(), release, verbose);
             return 0;
+        }
+
+        if (command == "run") {
+            bool release = false;
+            size_t i = 1;
+            for (; i < args.size() && args[i] != "--"; ++i) {
+                if (args[i] != "--release")
+                    return usage();
+                release = true;
+            }
+            if (crow::load_manifest("crow.toml").type != "bin")
+                throw crow::Error("only a bin project can be run");
+            crow::Command program;
+            program.argv = {crow::build_project(fs::current_path(), release).string()};
+            if (i < args.size())
+                program.argv.insert(program.argv.end(), args.begin() + i + 1, args.end());
+            std::cout << std::flush;
+            return crow::run(program, fs::path());
         }
 
         if (command == "update" && args.size() <= 2) {

@@ -40,3 +40,25 @@ TEST_CASE("a failure line carries the elapsed time too")
 {
     CHECK(failed_line(std::chrono::steady_clock::now()).rfind("Failed (in 0.0s)", 0) == 0);
 }
+
+TEST_CASE("ninja noise is dropped from diagnostics and errors are counted")
+{
+    std::ostringstream out;
+    TaskView view(out, "t", false, false, 60);
+    NinjaReport report(view);
+    report.feed("[1/2] Building unit src/main.c\n"
+                "FAILED: [code=1] target/debug/obj/src/main.c.obj\n"
+                "clang -std=c17 -c src/main.c\n"
+                "src/main.c:1:1: error: nope\n"
+                "    1 | x\n"
+                "1 error generated.\n"
+                "ninja: build stopped: subcommand failed.\n");
+    CHECK(report.errors() == 1);
+    CHECK(report.diagnostics() == "src/main.c:1:1: error: nope\n    1 | x\n");
+}
+
+TEST_CASE("dependency is pluralised properly")
+{
+    CHECK(dependencies(1) == "1 dependency");
+    CHECK(dependencies(0) == "0 dependencies");
+}

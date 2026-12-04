@@ -13,6 +13,8 @@ namespace crow {
     std::string restyle(const std::string &line);
     std::string counted(int count, const std::string &word);
 
+    std::string dependencies(int count);
+
     enum class Phase { configure, build, install };
 
     class DepReport {
@@ -43,6 +45,7 @@ namespace crow {
             void flush();
             int units() const;
             int warnings() const;
+            int errors() const;
             const std::string &diagnostics() const;
 
         private:
@@ -53,6 +56,8 @@ namespace crow {
             std::string diagnostics_;
             int units_ = 0;
             int warnings_ = 0;
+            int errors_ = 0;
+            bool command_next_ = false;
     };
 
 }
