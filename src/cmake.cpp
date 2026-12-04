@@ -186,6 +186,91 @@ namespace crow {
         return out;
     }
 
+    std::vector<std::pair<std::string, std::string>>
+    string_static_switches(const fs::path &cache_file, const std::set<std::string> &keep)
+    {
+        std::vector<std::pair<std::string, std::string>> out;
+        if (!fs::exists(cache_file))
+            return out;
+        auto ends_with = [](const std::string &s, const std::string &suffix) {
+            return s.size() >= suffix.size() &&
+                   s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+        };
+        std::istringstream lines(read_file(cache_file));
+        for (std::string line; std::getline(lines, line);) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line.empty() || line[0] == '#' || line.rfind("//", 0) == 0)
+                continue;
+            size_t colon = line.find(':'), equals = line.find('=');
+            if (colon == std::string::npos || equals == std::string::npos || colon > equals)
+                continue;
+            std::string type = line.substr(colon + 1, equals - colon - 1);
+            if (type != "STRING" && type != "UNINITIALIZED")
+                continue;
+            std::string name = line.substr(0, colon);
+            if (keep.count(name))
+                continue;
+            if (!ends_with(name, "LIBRARY_TYPE") && !ends_with(name, "LIB_TYPE") &&
+                !ends_with(name, "LINK_TYPE") && !ends_with(name, "BUILD_LIB_TYPE"))
+                continue;
+            std::string val = squash(line.substr(equals + 1));
+            if (val == "SHARED" || val == "BOTH" || val == "DYNAMIC" || val == "DEFAULT")
+                out.emplace_back(name, "STATIC");
+        }
+        return out;
+    }
+
+    std::vector<std::string> read_cmake_preset_args(const fs::path &source,
+                                                    const std::string &preset_name)
+    {
+        std::map<std::string, Json> presets;
+        for (const char *file : {"CMakePresets.json", "CMakeUserPresets.json"}) {
+            fs::path p = source / file;
+            if (!fs::exists(p))
+                continue;
+            Json root = parse_json(read_file(p));
+            for (const auto &item : root.get("configurePresets").as_array()) {
+                std::string name = item.get("name").as_string();
+                if (!name.empty())
+                    presets[name] = item;
+            }
+        }
+        if (presets.find(preset_name) == presets.end())
+            throw Error("CMake preset '" + preset_name + "' not found");
+
+        std::map<std::string, std::string> vars;
+        std::set<std::string> visited;
+        std::function<void(const std::string &)> collect = [&](const std::string &name) {
+            if (!visited.insert(name).second)
+                return;
+            auto it = presets.find(name);
+            if (it == presets.end())
+                return;
+            const Json &inherits = it->second.get("inherits");
+            if (inherits.is_string())
+                collect(inherits.as_string());
+            else if (inherits.is_array())
+                for (const auto &parent : inherits.as_array())
+                    if (parent.is_string())
+                        collect(parent.as_string());
+
+            for (const auto &[key, val] : it->second.get("cacheVariables").as_object()) {
+                const Json &v = val.is_object() ? val.get("value") : val;
+                if (v.is_string())
+                    vars[key] = v.as_string();
+                else if (v.is_bool())
+                    vars[key] = v.as_bool() ? "ON" : "OFF";
+            }
+        };
+        collect(preset_name);
+
+        std::vector<std::string> out;
+        for (const auto &[key, val] : vars)
+            out.push_back("-D" + key + "=" + val);
+        return out;
+    }
+
     void write_cmake_api_query(const fs::path &build_dir)
     {
         write_file(build_dir / ".cmake" / "api" / "v1" / "query" / "client-crow" / "codemodel-v2",
@@ -336,6 +421,7 @@ namespace crow {
     {
         static const std::map<std::string, std::vector<std::string>> recipes = {
             {"mbedtls", {"-DGEN_FILES=ON"}},
+            {"openal-soft", {"-DCMAKE_CXX_FLAGS=-Dnonblocking=__crow_no_nb"}},
         };
         auto found = recipes.find(name);
         return found == recipes.end() ? std::vector<std::string>{} : found->second;

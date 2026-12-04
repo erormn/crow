@@ -211,7 +211,8 @@ namespace crow {
             throw Error("a repository URL cannot start with '-'");
         std::istringstream refs(
             capture({{"git", "ls-remote", "--tags", "--refs", dep.git}, {}, {}}));
-        std::vector<int> best;
+        std::vector<int> best_dotted, best_plain;
+        std::string tag_dotted, tag_plain;
         std::string hash, ref;
         while (refs >> hash >> ref) {
             std::string tag = ref.substr(std::string("refs/tags/").size());
@@ -222,11 +223,19 @@ namespace crow {
             std::istringstream parts(digits);
             for (std::string part; std::getline(parts, part, '.');)
                 version.push_back(std::atoi(part.substr(0, 8).c_str()));
-            if (dep.tag.empty() || version > best) {
-                best = version;
-                dep.tag = tag;
+            if (digits.find('.') != std::string::npos) {
+                if (tag_dotted.empty() || version > best_dotted) {
+                    best_dotted = version;
+                    tag_dotted = tag;
+                }
+            } else {
+                if (tag_plain.empty() || version > best_plain) {
+                    best_plain = version;
+                    tag_plain = tag;
+                }
             }
         }
+        dep.tag = !tag_dotted.empty() ? tag_dotted : tag_plain;
         if (!dep.tag.empty())
             return;
         std::istringstream head(capture({{"git", "ls-remote", dep.git, "HEAD"}, {}, {}}));

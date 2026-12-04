@@ -73,3 +73,28 @@ TEST_CASE("disable_extra_switches turns negated extra options on")
     CHECK(disable_extra_switches(cache, {"KEEP_DISABLE_TESTS"}) ==
           std::vector<std::string>{"EVENT__DISABLE_SAMPLES", "EVENT__DISABLE_TESTS"});
 }
+
+TEST_CASE("string_static_switches flips STRING library type options to STATIC")
+{
+    fs::path file = fs::temp_directory_path() / "crow tests" /
+                    ("strcache-" + platform::process_id()) / "CMakeCache.txt";
+    write_file(file, "EVENT__LIBRARY_TYPE:STRING=BOTH\nFOO_LIB_TYPE:STRING=SHARED\n"
+                     "KEEP_LIBRARY_TYPE:STRING=SHARED\nOTHER:STRING=SHARED\n");
+    auto sw = string_static_switches(file, {"KEEP_LIBRARY_TYPE"});
+    CHECK(sw.size() == 2);
+    CHECK(sw[0] == std::pair<std::string, std::string>{"EVENT__LIBRARY_TYPE", "STATIC"});
+    CHECK(sw[1] == std::pair<std::string, std::string>{"FOO_LIB_TYPE", "STATIC"});
+}
+
+TEST_CASE("read_cmake_preset_args resolves inheritance and cacheVariables")
+{
+    fs::path dir = fs::temp_directory_path() / "crow tests" / ("presets-" + platform::process_id());
+    write_file(dir / "CMakePresets.json",
+               "{\"configurePresets\":[{\"name\":\"base\",\"cacheVariables\":{\"A\":\"1\","
+               "\"B\":true}},{\"name\":\"child\",\"inherits\":\"base\","
+               "\"cacheVariables\":{\"B\":false,\"C\":{\"value\":\"hi\"}}}]}");
+    CHECK(read_cmake_preset_args(dir, "child") ==
+          std::vector<std::string>{"-DA=1", "-DB=OFF", "-DC=hi"});
+    CHECK(recipe_args("openal-soft") ==
+          std::vector<std::string>{"-DCMAKE_CXX_FLAGS=-Dnonblocking=__crow_no_nb"});
+}

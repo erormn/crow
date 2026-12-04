@@ -27,6 +27,11 @@ namespace crow {
                                                       const std::set<std::string> &keep);
     std::vector<std::pair<std::string, std::string>>
     static_switches(const CMakeCache &cache, const std::set<std::string> &keep);
+    std::vector<std::pair<std::string, std::string>>
+    string_static_switches(const std::filesystem::path &cache_file,
+                           const std::set<std::string> &keep);
+    std::vector<std::string> read_cmake_preset_args(const std::filesystem::path &source,
+                                                    const std::string &preset_name);
     void write_cmake_api_query(const std::filesystem::path &build_dir);
     CMakeFileApi read_cmake_file_api(const std::filesystem::path &build_dir);
     std::vector<std::string> wrap_compiler(std::vector<std::string> args);
