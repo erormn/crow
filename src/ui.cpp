@@ -172,8 +172,13 @@ namespace crow {
 
         out_ << erase;
         if (color_) {
+            size_t phase =
+                static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now() - start_)
+                                        .count() /
+                                    80);
             std::string rendered = state == "running"
-                                       ? yellow_gradient(state, frame_++)
+                                       ? yellow_gradient(state, phase)
                                        : (std::string("\x1b[") + code + 'm' + state + "\x1b[0m");
             out_ << "\x1b[1m" << title << "\x1b[0m" << gap << rendered << '\n';
         } else {

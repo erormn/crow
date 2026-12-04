@@ -1,6 +1,7 @@
 #pragma once
 #include "process.hpp"
 #include <cstdint>
+#include <functional>
 #include <ostream>
 #include <vector>
 
@@ -28,6 +29,7 @@ namespace crow::platform {
     std::string unix_tool(const std::string &name);
     std::map<std::string, std::string> unix_environment();
     void set_environment(const char *name, const std::string &value);
-    std::uintmax_t remove_tree(const std::filesystem::path &path);
+    std::uintmax_t remove_tree(const std::filesystem::path &path,
+                               std::function<void(std::uintmax_t, std::uintmax_t)> progress = {});
     int spawn(const Command &, std::ostream *sink, bool merge_stderr);
 }

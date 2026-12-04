@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -32,7 +33,7 @@ namespace crow {
             bool color_;
             int width_;
             int drawn_ = 0;
-            size_t frame_ = 0;
+            std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
             std::deque<std::string> tail_;
             std::mutex mu_;
             std::condition_variable cv_;

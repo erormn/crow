@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <mutex>
 #include <ostream>
 #include <thread>
 #include <vector>
@@ -207,7 +208,8 @@ namespace crow {
             SetEnvironmentVariableA(name, value.empty() ? nullptr : value.c_str());
         }
 
-        std::uintmax_t remove_tree(const fs::path &path)
+        std::uintmax_t remove_tree(const fs::path &path,
+                                   std::function<void(std::uintmax_t, std::uintmax_t)> progress)
         {
             std::error_code ec;
             fs::path abs = fs::absolute(path, ec);
@@ -264,8 +266,13 @@ namespace crow {
                 FindClose(h);
             }
 
+            std::uintmax_t total = files.size() + dirs.size();
+            if (progress)
+                progress(0, total);
+
             std::atomic<size_t> next{0};
             std::atomic<std::uintmax_t> removed{0};
+            std::mutex progress_mu;
             unsigned int hw = std::thread::hardware_concurrency();
             size_t workers = std::min<size_t>(std::max<size_t>(2, hw ? hw : 4), 16);
             if (files.size() < 64)
@@ -276,8 +283,13 @@ namespace crow {
                     size_t i = next.fetch_add(1, std::memory_order_relaxed);
                     if (i >= files.size())
                         break;
-                    if (DeleteFileW(files[i].c_str()))
-                        removed.fetch_add(1, std::memory_order_relaxed);
+                    if (DeleteFileW(files[i].c_str())) {
+                        std::uintmax_t cur = removed.fetch_add(1, std::memory_order_relaxed) + 1;
+                        if (progress && (cur % 64 == 0 || cur == files.size())) {
+                            std::lock_guard<std::mutex> lock(progress_mu);
+                            progress(cur, total);
+                        }
+                    }
                 }
             };
 
@@ -294,8 +306,11 @@ namespace crow {
 
             std::uintmax_t dir_removed = 0;
             for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
-                if (RemoveDirectoryW(it->c_str()))
+                if (RemoveDirectoryW(it->c_str())) {
                     ++dir_removed;
+                    if (progress && (dir_removed % 32 == 0 || dir_removed == dirs.size()))
+                        progress(removed.load() + dir_removed, total);
+                }
             }
             return removed.load() + dir_removed;
         }

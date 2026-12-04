@@ -27,9 +27,10 @@ namespace crow {
             throw Error("cannot write " + path.string());
     }
 
-    std::uintmax_t remove_tree(const fs::path &path)
+    std::uintmax_t remove_tree(const fs::path &path,
+                               std::function<void(std::uintmax_t, std::uintmax_t)> progress)
     {
-        return platform::remove_tree(path);
+        return platform::remove_tree(path, std::move(progress));
     }
 
     bool valid_name(const std::string &name)

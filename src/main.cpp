@@ -6,6 +6,7 @@
 #include "platform/platform.hpp"
 #include "process.hpp"
 #include "report.hpp"
+#include "ui.hpp"
 #include "util.hpp"
 #include <iostream>
 #include <map>
@@ -181,10 +182,18 @@ namespace {
         if (command == "clean" && args.size() == 1) {
             if (!fs::exists("crow.toml"))
                 throw crow::Error("no crow.toml here");
-            auto removed = crow::remove_tree("target");
-            print(std::cout,
-                  {"[clean]", "  Removed " + std::to_string(removed) + " files and folders",
-                   "  " + crow::done_line(start)});
+            bool tty = crow::platform::is_terminal();
+            bool color = use_color();
+            crow::TaskView view(std::cout, "[clean]", tty, color, crow::platform::terminal_width());
+            view.line("Scanning target...");
+            auto removed =
+                crow::remove_tree("target", [&](std::uintmax_t done, std::uintmax_t total) {
+                    view.replace("Removing " + std::to_string(done) + "/" + std::to_string(total) +
+                                 " files and folders");
+                });
+            view.summary({"Removed " + std::to_string(removed) + " files and folders",
+                          crow::done_line(start)});
+            view.finish(true);
             return 0;
         }
 
