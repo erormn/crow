@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <set>
+#include <sstream>
 #include <vector>
 
 namespace crow {
@@ -398,19 +399,35 @@ namespace crow {
 
         std::string counts = "Compiled " + counted(report.units(), "file") + ", " +
                              counted(report.warnings(), "warning");
-        if (code == 0)
-            view.summary(
-                {counts, done_line(start) + ", " + dependencies(deps.up_to_date) + " up to date"});
-        else
+        std::string log_rel = log.lexically_proximate(fs::current_path()).generic_string();
+        if (code == 0) {
+            std::vector<std::string> lines = {
+                counts, done_line(start) + ", " + dependencies(deps.up_to_date) + " up to date"};
+            if (report.warnings() > 0)
+                lines.push_back("Log: " + log_rel);
+            view.summary(lines);
+        } else {
             view.summary(
                 {counted(report.errors(), "error") + ", " + counted(report.warnings(), "warning"),
                  failed_line(start)});
+        }
         view.finish(code == 0);
-        if (!report.diagnostics().empty())
-            std::cout << "\n" << report.diagnostics() << "\n" << std::flush;
+        if (code != 0 && !report.diagnostics().empty()) {
+            std::istringstream diags(report.diagnostics());
+            std::string line;
+            int shown = 0;
+            std::cout << "\n";
+            while (std::getline(diags, line)) {
+                if (shown < 40)
+                    std::cout << line << "\n";
+                ++shown;
+            }
+            if (shown > 40)
+                std::cout << "... (" << (shown - 40) << " more lines in " << log_rel << ")\n";
+            std::cout << std::flush;
+        }
         if (code != 0)
-            throw Error("building " + m.name + " failed\n  Log: " +
-                        log.lexically_proximate(fs::current_path()).generic_string());
+            throw Error("building " + m.name + " failed\n  Log: " + log_rel);
         write_compdb();
         run_post_build();
         return root / outpath;

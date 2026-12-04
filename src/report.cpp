@@ -242,7 +242,6 @@ namespace crow {
         if (line.find("warning:") != std::string::npos)
             ++warnings_;
         diagnostics_ += line + "\n";
-        view_.line(line);
     }
 
     int NinjaReport::units() const
