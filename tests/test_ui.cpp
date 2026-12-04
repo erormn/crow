@@ -62,3 +62,11 @@ TEST_CASE("color is only used when asked for")
     view.finish(true);
     CHECK(out.str().find("\x1b[32m") != std::string::npos);
 }
+
+TEST_CASE("the status stays close to the title on a wide terminal")
+{
+    std::ostringstream out;
+    TaskView view(out, "[build] app (debug)", false, false, 200);
+    view.finish(true);
+    CHECK(out.str().find('\n') == 48);
+}

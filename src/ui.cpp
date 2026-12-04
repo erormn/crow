@@ -75,7 +75,8 @@ namespace crow {
         const char *erase = tty_ ? "\x1b[2K" : "";
         std::string state = status;
         std::string title = clean(title_, width_ - state.size() - 2);
-        std::string gap(width_ - 1 - title.size() - state.size(), ' ');
+        size_t column = std::min<size_t>(width_ - 1, std::max<size_t>(48, title.size() + 8));
+        std::string gap(column - title.size() - state.size(), ' ');
 
         out_ << erase;
         if (color_)
