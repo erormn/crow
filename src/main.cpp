@@ -29,8 +29,8 @@ namespace {
     {
         std::cerr << crow::paint("[usage]", use_color()) << "\n"
                   << "usage: crow init [name] [--lib]\n"
-                     "       crow add <name> --git <url> (--tag <t> | --rev <r>)\n"
-                     "       crow add <name> --url <url> --sha256 <hash>\n"
+                     "       crow add <git-url> [--name <n>] [--tag <t> | --rev <r>]\n"
+                     "       crow add --url <url> --sha256 <hash> [--name <n>]\n"
                      "       crow remove <name>\n"
                      "       crow build [--release] [--verbose]\n"
                      "       crow run [--release] [-- args]\n"
@@ -70,28 +70,43 @@ namespace {
 
         if (command == "add" && args.size() >= 2) {
             crow::Dependency dep;
-            dep.name = args[1];
-            std::map<std::string, std::string *> flags = {{"--git", &dep.git},
-                                                          {"--tag", &dep.tag},
-                                                          {"--rev", &dep.rev},
-                                                          {"--url", &dep.url},
-                                                          {"--sha256", &dep.sha256}};
-            for (size_t i = 2; i < args.size(); i += 2) {
+            std::string positional;
+            std::map<std::string, std::string *> flags = {
+                {"--name", &dep.name}, {"--git", &dep.git}, {"--tag", &dep.tag},
+                {"--rev", &dep.rev},   {"--url", &dep.url}, {"--sha256", &dep.sha256}};
+            for (size_t i = 1; i < args.size(); ++i) {
                 auto flag = flags.find(args[i]);
-                if (flag == flags.end() || i + 1 >= args.size())
+                if (flag != flags.end() && i + 1 < args.size())
+                    *flag->second = args[++i];
+                else if (flag == flags.end() && positional.empty() && args[i].rfind("-", 0) != 0)
+                    positional = args[i];
+                else
                     return usage();
-                *flag->second = args[i + 1];
             }
+            if (!positional.empty()) {
+                if (positional.find_first_of("/\\:") != std::string::npos && dep.git.empty())
+                    dep.git = positional;
+                else if (dep.name.empty())
+                    dep.name = positional;
+                else
+                    return usage();
+            }
+            if (dep.git.empty() && dep.url.empty())
+                return usage();
+            if (dep.name.empty())
+                dep.name = crow::name_from_url(dep.git.empty() ? dep.url : dep.git);
             if (!crow::valid_name(dep.name))
                 throw crow::Error("invalid dependency name '" + dep.name + "'");
+            if (!dep.git.empty() && dep.tag.empty() && dep.rev.empty())
+                crow::pick_latest(dep);
             crow::add_dependency("crow.toml", dep);
-            print(std::cout,
-                  {"[add] " + dep.name,
-                   "  Added " +
-                       (dep.tag.empty() ? dep.rev.empty() ? std::string("archive") : dep.rev
-                                        : dep.tag) +
-                       " to dependencies",
-                   "  " + crow::done_line(start)});
+            print(std::cout, {"[add] " + dep.name,
+                              "  Added " +
+                                  (dep.tag.empty() ? dep.rev.empty() ? std::string("archive")
+                                                                     : dep.rev.substr(0, 10)
+                                                   : dep.tag) +
+                                  " to dependencies",
+                              "  " + crow::done_line(start)});
             return 0;
         }
 

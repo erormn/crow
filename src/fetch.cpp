@@ -4,6 +4,7 @@
 #include "util.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <sstream>
 #include <toml++/toml.hpp>
 
@@ -127,6 +128,57 @@ namespace crow {
         fs::remove(log);
         lock[dep.name] = {source, ref, resolved};
         return done;
+    }
+
+    std::string name_from_url(const std::string &url)
+    {
+        std::string name = url;
+        while (!name.empty() && (name.back() == '/' || name.back() == '\\'))
+            name.pop_back();
+        name = name.substr(name.find_last_of("/\\:") + 1);
+        for (const std::string &suffix : {".git", ".tar.gz", ".tar.xz", ".tgz", ".zip", ".tar"})
+            if (name.size() > suffix.size() &&
+                name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                name.resize(name.size() - suffix.size());
+                break;
+            }
+        for (char &c : name) {
+            c = (char)std::tolower((unsigned char)c);
+            if (c == '.' || c == ' ')
+                c = '-';
+        }
+        if (!valid_name(name))
+            throw Error("cannot derive a name from '" + url + "'; pass --name");
+        return name;
+    }
+
+    void pick_latest(Dependency &dep)
+    {
+        if (dep.git.rfind('-', 0) == 0)
+            throw Error("a repository URL cannot start with '-'");
+        std::istringstream refs(
+            capture({{"git", "ls-remote", "--tags", "--refs", dep.git}, {}, {}}));
+        std::vector<int> best;
+        std::string hash, ref;
+        while (refs >> hash >> ref) {
+            std::string tag = ref.substr(std::string("refs/tags/").size());
+            std::string digits = tag.rfind('v', 0) == 0 ? tag.substr(1) : tag;
+            if (digits.empty() || digits.find_first_not_of("0123456789.") != std::string::npos)
+                continue;
+            std::vector<int> version;
+            std::istringstream parts(digits);
+            for (std::string part; std::getline(parts, part, '.');)
+                version.push_back(std::atoi(part.substr(0, 8).c_str()));
+            if (dep.tag.empty() || version > best) {
+                best = version;
+                dep.tag = tag;
+            }
+        }
+        if (!dep.tag.empty())
+            return;
+        std::istringstream head(capture({{"git", "ls-remote", dep.git, "HEAD"}, {}, {}}));
+        if (!(head >> dep.rev))
+            throw Error("no tags or commits found in " + dep.git);
     }
 
     void update_lock(const fs::path &root, const std::string &name)

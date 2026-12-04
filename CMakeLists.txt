@@ -22,6 +22,6 @@ add_executable(crow src/main.cpp ${CROW_MANIFEST})
 target_link_libraries(crow PRIVATE crowcore)
 
 enable_testing()
-add_executable(crow_tests tests/test_process.cpp tests/test_ui.cpp tests/test_init.cpp tests/test_manifest.cpp tests/test_build.cpp tests/test_report.cpp tests/test_deps.cpp tests/test_review.cpp tests/test_depreport.cpp ${CROW_MANIFEST})
+add_executable(crow_tests tests/test_process.cpp tests/test_ui.cpp tests/test_init.cpp tests/test_manifest.cpp tests/test_build.cpp tests/test_report.cpp tests/test_deps.cpp tests/test_review.cpp tests/test_add.cpp tests/test_depreport.cpp ${CROW_MANIFEST})
 target_link_libraries(crow_tests PRIVATE crowcore doctest::doctest)
 add_test(NAME crow_tests COMMAND crow_tests)
