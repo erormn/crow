@@ -16,6 +16,22 @@ namespace crow {
 
     }
 
+    std::string paint(const std::string &line, bool color)
+    {
+        if (!color || line.empty())
+            return line;
+        size_t start = line.find_first_not_of(' ');
+        std::string text = start == std::string::npos ? "" : line.substr(start);
+        const char *code = "36";
+        if (text.rfind("[", 0) == 0 && line[0] == '[')
+            code = "1";
+        else if (text.rfind("Done", 0) == 0)
+            code = "32";
+        else if (text.rfind("Failed", 0) == 0 || text.rfind("error", 0) == 0)
+            code = "31";
+        return std::string("\x1b[") + code + "m" + line + "\x1b[0m";
+    }
+
     std::string done_line(std::chrono::steady_clock::time_point start)
     {
         return timed("Done", start);

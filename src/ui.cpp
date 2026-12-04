@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "report.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -89,7 +90,7 @@ namespace crow {
         for (size_t i = 0; i < body; ++i) {
             out_ << erase;
             if (i < tail_.size())
-                out_ << "  " << tail_[i];
+                out_ << paint("  " + tail_[i], color_);
             out_ << '\n';
         }
         drawn_ = (int)body + 1;

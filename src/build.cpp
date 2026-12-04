@@ -124,10 +124,8 @@ namespace crow {
         std::string counts = "Built " + std::to_string(report.units()) + " units, " +
                              std::to_string(report.warnings()) + " warnings";
         if (code == 0)
-            view.summary({counts,
-                          done_line(start) + ", " + std::to_string(deps.up_to_date) +
-                              " dependencies up to date",
-                          "Output: " + (outdir / output).generic_string()});
+            view.summary({counts, done_line(start) + ", " + std::to_string(deps.up_to_date) +
+                                      " dependencies up to date"});
         view.finish(code == 0);
         std::cout << report.diagnostics() << std::flush;
         if (code != 0)

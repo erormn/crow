@@ -8,6 +8,8 @@ namespace crow {
     std::string done_line(std::chrono::steady_clock::time_point start);
     std::string failed_line(std::chrono::steady_clock::time_point start);
 
+    std::string paint(const std::string &line, bool color);
+
     class NinjaReport {
         public:
             explicit NinjaReport(TaskView &view);

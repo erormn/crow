@@ -10,6 +10,7 @@ FetchContent_MakeAvailable(doctest tomlplusplus)
 
 if(WIN32)
   set(CROW_PLATFORM src/platform/windows.cpp)
+  set(CROW_MANIFEST src/platform/utf8.manifest)
 else()
   message(FATAL_ERROR "Crow currently supports Windows only")
 endif()
@@ -17,10 +18,10 @@ add_library(crowcore STATIC src/process.cpp src/ui.cpp src/util.cpp src/init.cpp
 target_include_directories(crowcore PUBLIC src)
 target_link_libraries(crowcore PRIVATE tomlplusplus::tomlplusplus)
 
-add_executable(crow src/main.cpp)
+add_executable(crow src/main.cpp ${CROW_MANIFEST})
 target_link_libraries(crow PRIVATE crowcore)
 
 enable_testing()
-add_executable(crow_tests tests/test_process.cpp tests/test_ui.cpp tests/test_init.cpp tests/test_manifest.cpp tests/test_build.cpp tests/test_report.cpp tests/test_deps.cpp)
+add_executable(crow_tests tests/test_process.cpp tests/test_ui.cpp tests/test_init.cpp tests/test_manifest.cpp tests/test_build.cpp tests/test_report.cpp tests/test_deps.cpp tests/test_review.cpp ${CROW_MANIFEST})
 target_link_libraries(crow_tests PRIVATE crowcore doctest::doctest)
 add_test(NAME crow_tests COMMAND crow_tests)

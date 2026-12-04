@@ -136,6 +136,10 @@ namespace crow {
                 return;
             }
 
+            if ((to + paths).find('$') != std::string::npos)
+                throw Error(what + " failed: Make and Autotools cannot build under a path "
+                                   "containing '$'; move the project");
+
             std::map<std::string, std::string> env = platform::unix_environment();
             env["CPPFLAGS"] = cpp;
             env["LDFLAGS"] = ld;
@@ -182,13 +186,15 @@ namespace crow {
                 for (const char *dir : {"lib", "lib64"})
                     if (fs::is_directory(prefix / dir))
                         for (const auto &entry : fs::directory_iterator(prefix / dir))
-                            if (entry.path().extension() == ".lib" ||
-                                entry.path().extension() == ".a")
+                            if ((entry.path().extension() == ".lib" ||
+                                 entry.path().extension() == ".a") &&
+                                !platform::is_import_library(entry.path()))
                                 found.push_back(entry.path());
                 std::sort(found.begin(), found.end());
                 if (found.empty())
                     throw Error("dependency '" + dep.name +
-                                "': no libraries installed; set 'libs' in crow.toml");
+                                "': no static libraries installed (DLL import libraries are "
+                                "skipped); set 'libs' in crow.toml");
             }
             for (const auto &name : dep.libs) {
                 bool matched = false;

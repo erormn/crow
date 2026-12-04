@@ -12,6 +12,8 @@ namespace crow::platform {
     int terminal_width();
     std::string environment_variable(const char *name);
     std::string ranlib();
+    bool is_import_library(const std::filesystem::path &library);
+    std::string process_id();
     std::filesystem::path cache_dir();
     std::string sha256(const std::filesystem::path &file);
     std::string unix_tool(const std::string &name);

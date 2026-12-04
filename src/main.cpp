@@ -2,6 +2,7 @@
 #include "fetch.hpp"
 #include "init.hpp"
 #include "manifest.hpp"
+#include "platform/platform.hpp"
 #include "report.hpp"
 #include "util.hpp"
 #include <iostream>
@@ -10,9 +11,23 @@
 
 namespace {
 
+    bool use_color()
+    {
+        return crow::platform::is_terminal() &&
+               crow::platform::environment_variable("NO_COLOR").empty();
+    }
+
+    void print(std::ostream &out, const std::vector<std::string> &lines)
+    {
+        bool color = use_color();
+        for (const auto &line : lines)
+            out << crow::paint(line, color) << '\n';
+    }
+
     int usage()
     {
-        std::cerr << "usage: crow init [name] [--lib]\n"
+        std::cerr << crow::paint("[usage]", use_color()) << "\n"
+                  << "usage: crow init [name] [--lib]\n"
                      "       crow add <name> --git <url> (--tag <t> | --rev <r>)\n"
                      "       crow add <name> --url <url> --sha256 <hash>\n"
                      "       crow remove <name>\n"
@@ -46,8 +61,8 @@ namespace {
             else
                 dir /= name;
             crow::init_project(dir, name, lib);
-            std::cout << "[init] " << name << "\n  Created project in " << dir.string() << "\n  "
-                      << crow::done_line(start) << "\n";
+            print(std::cout, {"[init] " + name, "  Created project in " + dir.string(),
+                              "  " + crow::done_line(start)});
             return 0;
         }
 
@@ -68,16 +83,16 @@ namespace {
             if (!crow::valid_name(dep.name))
                 throw crow::Error("invalid dependency name '" + dep.name + "'");
             crow::add_dependency("crow.toml", dep);
-            std::cout << "[add] " << dep.name << "\n  Recorded in crow.toml\n"
-                      << "  Fetched and built on the next crow build\n  " << crow::done_line(start)
-                      << "\n";
+            print(std::cout,
+                  {"[add] " + dep.name, "  Recorded in crow.toml",
+                   "  Fetched and built on the next crow build", "  " + crow::done_line(start)});
             return 0;
         }
 
         if (command == "remove" && args.size() == 2) {
             crow::remove_dependency("crow.toml", args[1]);
-            std::cout << "[remove] " << args[1] << "\n  Removed from crow.toml\n  "
-                      << crow::done_line(start) << "\n";
+            print(std::cout, {"[remove] " + args[1], "  Removed from crow.toml",
+                              "  " + crow::done_line(start)});
             return 0;
         }
 
@@ -97,7 +112,7 @@ namespace {
 
         if (command == "update" && args.size() <= 2) {
             crow::update_lock(fs::current_path(), args.size() == 2 ? args[1] : "");
-            std::cout << "[update]\n  Wrote crow.lock\n  " << crow::done_line(start) << "\n";
+            print(std::cout, {"[update]", "  Wrote crow.lock", "  " + crow::done_line(start)});
             return 0;
         }
 
@@ -105,8 +120,9 @@ namespace {
             if (!fs::exists("crow.toml"))
                 throw crow::Error("no crow.toml here");
             auto removed = fs::remove_all("target");
-            std::cout << "[clean]\n  Removed " << removed << " files and folders\n  "
-                      << crow::done_line(start) << "\n";
+            print(std::cout,
+                  {"[clean]", "  Removed " + std::to_string(removed) + " files and folders",
+                   "  " + crow::done_line(start)});
             return 0;
         }
 
@@ -121,7 +137,7 @@ int main(int argc, char **argv)
     try {
         return dispatch({argv + 1, argv + argc}, start);
     } catch (const std::exception &e) {
-        std::cerr << "error: " << e.what() << "\n  " << crow::failed_line(start) << '\n';
+        print(std::cerr, {std::string("error: ") + e.what(), "  " + crow::failed_line(start)});
         return 1;
     }
 }

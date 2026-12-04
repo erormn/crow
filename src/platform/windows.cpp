@@ -93,6 +93,18 @@ namespace crow {
             return size && size < sizeof buffer ? std::string(buffer, size) : std::string();
         }
 
+        bool is_import_library(const fs::path &library)
+        {
+            std::string members = capture({{"llvm-ar", "t", library.string()}, {}, {}});
+            return members.find(".dll\n") != std::string::npos ||
+                   members.find(".dll\r") != std::string::npos;
+        }
+
+        std::string process_id()
+        {
+            return std::to_string(GetCurrentProcessId());
+        }
+
         std::string ranlib()
         {
             return "llvm-ranlib";

@@ -70,9 +70,9 @@ namespace crow {
             return cache / (dep.name + "-" + wanted);
         }
 
-        fs::path partial = cache / (dep.name + ".partial");
-        fs::path archive = cache / (dep.name + ".download");
-        fs::path log = cache / (dep.name + ".log");
+        fs::path partial = cache / (dep.name + "." + platform::process_id() + ".partial");
+        fs::path archive = cache / (dep.name + "." + platform::process_id() + ".download");
+        fs::path log = cache / (dep.name + "." + platform::process_id() + ".log");
         remove_tree(partial);
         fs::remove(archive);
         fs::remove(log);
@@ -88,8 +88,15 @@ namespace crow {
                 std::string target = !wanted.empty()   ? wanted
                                      : dep.tag.empty() ? dep.rev
                                                        : "refs/tags/" + dep.tag;
-                resolved =
-                    capture({{"git", "rev-parse", "--verify", target + "^{commit}"}, partial, {}});
+                Command parse{{"git", "rev-parse", "--verify", target + "^{commit}"}, partial, {}};
+                try {
+                    resolved = capture(parse);
+                } catch (const Error &) {
+                    run(parse, log);
+                    throw Error(what + " failed: '" + ref + "' not found in " + source +
+                                "\n  Command: " + platform::command_line(parse) +
+                                "\n  Log: " + log.string());
+                }
                 resolved.erase(resolved.find_last_not_of(" \r\n") + 1);
                 run_checked({{"git", "checkout", "--quiet", "--detach", resolved}, partial, {}},
                             log, what);
@@ -111,10 +118,12 @@ namespace crow {
         }
 
         fs::path done = cache / (dep.name + "-" + resolved);
-        if (fs::exists(done))
-            remove_tree(partial);
-        else
-            fs::rename(partial, done);
+        std::error_code failed;
+        if (!fs::exists(done))
+            fs::rename(partial, done, failed);
+        if (failed && !fs::exists(done))
+            throw Error(what + " failed: " + failed.message());
+        remove_tree(partial);
         fs::remove(log);
         lock[dep.name] = {source, ref, resolved};
         return done;
