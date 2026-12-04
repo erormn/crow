@@ -17,7 +17,6 @@ std::wstring widen(const std::string& s) {
     return w;
 }
 
-// Quoting rules understood by the MSVC runtime's argument parser.
 std::string quote(const std::string& arg) {
     if (!arg.empty() && arg.find_first_of(" \t\n\"") == std::string::npos) return arg;
     std::string out = "\"";
@@ -63,7 +62,6 @@ std::wstring environment(const std::map<std::string, std::string>& extra) {
     return out;
 }
 
-// Starts the process. With a sink, stdout (and optionally stderr) is piped into it.
 int spawn(const Command& cmd, std::ostream* sink, bool merge_stderr) {
     if (cmd.argv.empty()) throw Error("empty command");
 
@@ -108,7 +106,7 @@ int spawn(const Command& cmd, std::ostream* sink, bool merge_stderr) {
     return (int)code;
 }
 
-}  // namespace
+}
 
 int run(const Command& cmd, const fs::path& log) {
     if (log.empty()) return spawn(cmd, nullptr, false);
@@ -132,4 +130,4 @@ void run_checked(const Command& cmd, const fs::path& log, const std::string& wha
     throw Error(message);
 }
 
-}  // namespace crow
+}

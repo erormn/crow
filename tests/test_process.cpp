@@ -6,8 +6,7 @@ using namespace crow;
 
 TEST_CASE("capture keeps arguments with spaces, quotes and trailing backslashes intact") {
     for (std::string arg : {"a b", "say \"hi\"", "dir with space\\", ""}) {
-        CHECK(capture({{"cmake", "-E", "echo", arg}, {}, {}}) == arg + "
-");
+        CHECK(capture({{"cmake", "-E", "echo", arg}, {}, {}}) == arg + "\n");
     }
 }
 
