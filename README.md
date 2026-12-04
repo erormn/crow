@@ -34,12 +34,28 @@ c-standard = "c17"
 # Optional custom/freestanding build settings:
 # [build]
 # cc = "clang"
-# sources = ["src/**/*.c", "arch/*.S"]
+# sources = ["src/**/*.c", "!src/platform/*.c", "src/platform/win32.c", "src/app.rc"]
+# include-dirs = ["vendor/include"]
+# defines = ["MY_DEFINE=1"]
+# libs = ["user32", "shlwapi"]
 # cflags = ["-ffreestanding", "-nostdlib"]
 # ldflags = ["-Wl,/entry:start"]
 # linker-script = "linker.ld"
+# toolchain-file = "tc.cmake"
 # output = "kernel.elf"
+# pre-build = ["python", "gen.py"]
 # post-build = ["llvm-objcopy", "-O", "binary", "{output}", "kernel.bin"]
+#
+# [target.windows]
+# defines = ["WIN32_LEAN_AND_MEAN"]
+# libs = ["winmm"]
+#
+# [profile.release]
+# opt-level = "3"
+# lto = true
+#
+# [dependencies.mylib]
+# path = "../mylib"
 
 [dependencies.zlib]
 git = "https://github.com/madler/zlib"

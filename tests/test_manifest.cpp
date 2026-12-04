@@ -72,3 +72,37 @@ TEST_CASE("build table and new package types are parsed")
     CHECK(m.build.post_build == std::vector<std::string>{"echo", "{output}"});
     CHECK_THROWS_AS(load_manifest(manifest_with("type = \"custom\"\n")), Error);
 }
+
+TEST_CASE("toolchain-file, preset, and install-component are parsed")
+{
+    Manifest m = load_manifest(
+        manifest_with("[build]\ntoolchain-file = \"tc.cmake\"\n"
+                      "[dependencies.one]\ngit = \"g\"\ntag = \"v1\"\npreset = \"rel\"\n"
+                      "install-component = \"dev\"\n"));
+    CHECK(m.build.toolchain_file == "tc.cmake");
+    REQUIRE(m.deps.size() == 1);
+    CHECK(m.deps[0].preset == "rel");
+    CHECK(m.deps[0].install_component == "dev");
+}
+
+TEST_CASE("target.windows, profile, build fields, and path dependencies are parsed")
+{
+    Manifest m = load_manifest(manifest_with(
+        "[build]\ninclude-dirs = [\"inc\"]\ndefines = [\"A=1\"]\nlibs = [\"user32\"]\n"
+        "pre-build = [\"echo\", \"pre\"]\n"
+        "[target.windows]\ndefines = [\"WIN=1\"]\nlibs = [\"shlwapi\"]\n"
+        "[profile.release]\nopt-level = \"3\"\ndebug = true\nlto = true\n"
+        "cflags = [\"-Wall\"]\nldflags = [\"-s\"]\n"
+        "[dependencies.local]\npath = \"../local\"\n"));
+    CHECK(m.build.include_dirs == std::vector<std::string>{"inc"});
+    CHECK(m.build.defines == std::vector<std::string>{"A=1", "WIN=1"});
+    CHECK(m.build.libs == std::vector<std::string>{"user32", "shlwapi"});
+    CHECK(m.build.pre_build == std::vector<std::string>{"echo", "pre"});
+    CHECK(m.release_profile.opt_level == "3");
+    CHECK(m.release_profile.debug == 1);
+    CHECK(m.release_profile.lto == true);
+    REQUIRE(m.deps.size() == 1);
+    CHECK(m.deps[0].path == "../local");
+    CHECK_THROWS_AS(
+        load_manifest(manifest_with("[dependencies.bad]\npath = \"a\"\ntag = \"v1\"\n")), Error);
+}

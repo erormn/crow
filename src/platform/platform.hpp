@@ -8,9 +8,11 @@ namespace crow::platform {
     std::string command_line(const Command &);
     std::string default_compiler();
     std::string archiver();
+    std::string resource_compiler();
     std::string exe_suffix();
     std::string library_suffix();
     std::string shared_library_suffix();
+    std::string os_name();
     bool is_terminal();
     int terminal_width();
     std::string environment_variable(const char *name);

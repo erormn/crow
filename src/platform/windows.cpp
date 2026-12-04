@@ -332,6 +332,11 @@ namespace crow {
             return "llvm-ar";
         }
 
+        std::string resource_compiler()
+        {
+            return "llvm-rc";
+        }
+
         std::string exe_suffix()
         {
             return ".exe";
@@ -345,6 +350,11 @@ namespace crow {
         std::string shared_library_suffix()
         {
             return ".dll";
+        }
+
+        std::string os_name()
+        {
+            return "windows";
         }
 
         std::string command_line(const Command &cmd)

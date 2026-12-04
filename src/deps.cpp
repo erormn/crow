@@ -1,4 +1,5 @@
 #include "deps.hpp"
+#include "build.hpp"
 #include "cmake.hpp"
 #include "fetch.hpp"
 #include "meson.hpp"
@@ -155,6 +156,35 @@ namespace crow {
             if (!out.empty())
                 return out;
             return scan(base);
+        }
+
+        std::string path_fingerprint(const fs::path &dir)
+        {
+            std::uintmax_t count = 0;
+            long long latest = 0;
+            std::error_code ec;
+            for (fs::recursive_directory_iterator
+                     it(dir, fs::directory_options::skip_permission_denied, ec),
+                 end;
+                 it != end; it.increment(ec)) {
+                if (ec) {
+                    ec.clear();
+                    continue;
+                }
+                if (it->is_directory()) {
+                    std::string name = it->path().filename().string();
+                    if (name == ".git" || name == "target" || name == "build")
+                        it.disable_recursion_pending();
+                    continue;
+                }
+                if (it->is_regular_file(ec)) {
+                    ++count;
+                    auto ft = it->last_write_time(ec).time_since_epoch().count();
+                    if (!ec && ft > latest)
+                        latest = ft;
+                }
+            }
+            return std::to_string(count) + ":" + std::to_string(latest);
         }
 
         fs::path build_root(const fs::path &source, const std::string &name)
@@ -378,7 +408,8 @@ namespace crow {
 
         void build_one(const Dependency &dep, const std::string &system, const fs::path &work,
                        const fs::path &prefix, const std::vector<fs::path> &earlier,
-                       const std::string &cc, bool release, Steps &steps)
+                       const std::string &cc, const std::string &toolchain_file, bool release,
+                       Steps &steps)
         {
             std::string what = "building " + dep.name;
             std::string to = prefix.generic_string();
@@ -413,8 +444,15 @@ namespace crow {
                      std::string("-DCMAKE_BUILD_TYPE=") + (release ? "Release" : "Debug")},
                     {},
                     {}};
-                add(configure, platform::cmake_toolchain(cc_override));
+                std::string env_tc = platform::environment_variable("CMAKE_TOOLCHAIN_FILE");
+                std::string tc = !toolchain_file.empty() ? toolchain_file : env_tc;
+                if (!tc.empty())
+                    configure.argv.push_back("-DCMAKE_TOOLCHAIN_FILE=" + tc);
+                else
+                    add(configure, platform::cmake_toolchain(cc_override));
                 add(configure, recipe_args(dep.name));
+                if (!dep.preset.empty())
+                    add(configure, read_cmake_preset_args(work, dep.preset));
                 std::set<std::string> keep;
                 for (const auto &arg : dep.configure_args)
                     if (arg.rfind("-D", 0) == 0)
@@ -445,6 +483,10 @@ namespace crow {
                         for (const auto &kv : static_switches(cache, keep))
                             if (!switched_keys.count(kv.first))
                                 more.push_back(kv);
+                        for (const auto &kv :
+                             string_static_switches(build / "CMakeCache.txt", keep))
+                            if (!switched_keys.count(kv.first))
+                                more.push_back(kv);
                     }
                     if (more.empty() || round >= 8) {
                         if (code != 0)
@@ -466,6 +508,10 @@ namespace crow {
                 steps.run(compile, what);
                 steps.phase(Phase::install);
                 Command install_cmd{{"cmake", "--install", build.generic_string()}, {}, {}};
+                if (!dep.install_component.empty()) {
+                    install_cmd.argv.push_back("--component");
+                    install_cmd.argv.push_back(dep.install_component);
+                }
                 std::string install_out;
                 int install_code = steps.attempt(install_cmd, install_out);
                 CMakeFileApi api = read_cmake_file_api(build);
@@ -479,11 +525,13 @@ namespace crow {
                             copied = true;
                         }
                     }
-                    if (!fs::is_directory(prefix / "include"))
+                    if (!has_headers(prefix / "include"))
                         install_headers(work, prefix);
                     if (install_code != 0 && !copied && !has_static_libs(prefix))
                         steps.fail(install_cmd, what + " (install)");
                 }
+                if (!has_headers(prefix / "include"))
+                    install_headers(work, prefix);
                 write_meta(prefix, api);
                 return;
             }
@@ -744,7 +792,12 @@ namespace crow {
                              : (env_cc.empty() ? platform::default_compiler() : env_cc);
         fs::path deps = fs::absolute(root) / "target" / (release ? "release" : "debug") / "deps";
         std::vector<fs::path> earlier;
-        std::string chain = cc + " toolchain 3";
+        std::string toolchain_file;
+        if (!manifest.build.toolchain_file.empty()) {
+            fs::path tc = fs::path(manifest.build.toolchain_file);
+            toolchain_file = (tc.is_absolute() ? tc : fs::absolute(root) / tc).generic_string();
+        }
+        std::string chain = cc + " toolchain 4";
         int index = 0;
 
         for (const auto &dep : manifest.deps) {
@@ -756,18 +809,35 @@ namespace crow {
                               "] " + dep.name,
                           tty && !verbose, color, platform::terminal_width());
             fs::path source;
-            try {
-                prep.line("Fetching...");
-                source = fetch(dep, lock);
-            } catch (...) {
-                prep.clear();
-                throw;
+            std::string resolved_id;
+            if (!dep.path.empty()) {
+                fs::path p(dep.path);
+                source = p.is_absolute() ? p : (fs::absolute(root) / p);
+                source = source.lexically_normal();
+                if (!fs::is_directory(source)) {
+                    prep.clear();
+                    throw Error("dependency '" + dep.name +
+                                "': path not found: " + source.string());
+                }
+                resolved_id = path_fingerprint(source);
+            } else {
+                try {
+                    prep.line("Fetching...");
+                    source = fetch(dep, lock);
+                } catch (...) {
+                    prep.clear();
+                    throw;
+                }
+                save_lock(root / "crow.lock", lock);
+                resolved_id = lock[dep.name].resolved;
             }
-            save_lock(root / "crow.lock", lock);
             fs::path inside = build_root(source, dep.name);
-            std::string system = detect(source / inside, dep);
+            std::string system =
+                (!dep.path.empty() && dep.build_system.empty() && fs::exists(source / "crow.toml"))
+                    ? std::string("crow")
+                    : detect(source / inside, dep);
 
-            chain += "\n" + dep.name + " " + lock[dep.name].resolved + " " + system;
+            chain += "\n" + dep.name + " " + resolved_id + " " + system;
             for (const auto *list : {&dep.configure_args, &dep.build_args}) {
                 chain += " |";
                 for (const auto &arg : *list)
@@ -799,6 +869,20 @@ namespace crow {
                                       std::to_string(manifest.deps.size()) + "] " + dep.name + " " +
                                       version,
                                   "(" + timed.substr(timed.find("in ")));
+                } else if (system == "crow") {
+                    prep.clear();
+                    auto began = std::chrono::steady_clock::now();
+                    fs::path built = build_project(source, release, verbose);
+                    fs::create_directories(prefix / "lib");
+                    fs::copy_file(built, prefix / "lib" / built.filename(),
+                                  fs::copy_options::overwrite_existing);
+                    install_headers(source, prefix);
+                    std::string timed = done_line(began);
+                    TaskView view(std::cout, "", false, color, platform::terminal_width());
+                    view.collapse("[" + std::to_string(index) + "/" +
+                                      std::to_string(manifest.deps.size()) + "] " + dep.name +
+                                      " path",
+                                  "(" + timed.substr(timed.find("in ")));
                 } else {
                     prep.replace("Copying source...");
                     copy_source_tree(source, work);
@@ -808,7 +892,8 @@ namespace crow {
                                     system + ")",
                                 deps / (dep.name + ".log"), verbose);
                     try {
-                        build_one(dep, system, work / inside, prefix, earlier, cc, release, steps);
+                        build_one(dep, system, work / inside, prefix, earlier, cc, toolchain_file,
+                                  release, steps);
                     } catch (const Error &) {
                         if (system != "make" || !dep.build_system.empty() ||
                             !steps.said("No rule to make target 'install'"))

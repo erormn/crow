@@ -45,9 +45,14 @@ namespace crow {
             return ext == ".S" || ext == ".s" || ext == ".asm";
         }
 
+        bool is_rc(const fs::path &file)
+        {
+            return file.extension() == ".rc";
+        }
+
         bool is_compilable(const fs::path &file)
         {
-            return file.extension() == ".c" || is_asm(file);
+            return file.extension() == ".c" || is_asm(file) || is_rc(file);
         }
 
         bool glob_match(const std::string &pat, const std::string &str)
@@ -104,8 +109,21 @@ namespace crow {
             bool scanned = false;
             std::set<fs::path> seen;
             for (const auto &raw : patterns) {
-                std::string pat = raw;
+                bool exclude = !raw.empty() && raw[0] == '!';
+                std::string pat = exclude ? raw.substr(1) : raw;
                 std::replace(pat.begin(), pat.end(), '\\', '/');
+                if (exclude) {
+                    sources.erase(std::remove_if(sources.begin(), sources.end(),
+                                                 [&](const fs::path &p) {
+                                                     if (glob_match(pat, p.generic_string())) {
+                                                         seen.erase(p);
+                                                         return true;
+                                                     }
+                                                     return false;
+                                                 }),
+                                  sources.end());
+                    continue;
+                }
                 if (pat.find_first_of("*?") == std::string::npos) {
                     fs::path p = fs::path(pat);
                     if (fs::is_regular_file(root / p) && seen.insert(p).second)
@@ -217,32 +235,69 @@ namespace crow {
                                                          ? fs::path(m.build.output)
                                                          : outdir / m.build.output);
 
-        std::string common_flags = (release ? "-O2" : "-g -O0") + std::string(" -Iinclude -Isrc");
+        const ProfileConfig &prof = release ? m.release_profile : m.debug_profile;
+        std::string opt =
+            !prof.opt_level.empty() ? ("-O" + prof.opt_level) : (release ? "-O2" : "-g -O0");
+        if (prof.debug == 1 && opt.find("-g") == std::string::npos)
+            opt += " -g";
+        std::string common_flags = opt + " -Iinclude -Isrc";
+        for (const auto &dir : m.build.include_dirs)
+            common_flags += " " + dollars(platform::command_line({{"-I" + dir}, {}, {}}));
+        for (const auto &def : m.build.defines)
+            common_flags += " " + dollars(platform::command_line({{"-D" + def}, {}, {}}));
         for (const auto &dir : deps.include_dirs)
             common_flags +=
                 " " + dollars(platform::command_line({{"-I" + dir.generic_string()}, {}, {}}));
         for (const auto &def : deps.defines)
             common_flags += " " + dollars(platform::command_line({{"-D" + def}, {}, {}}));
+        if (prof.lto)
+            common_flags += " -flto";
         for (const auto &flag : m.build.cflags)
+            common_flags += " " + dollars(platform::command_line({{flag}, {}, {}}));
+        for (const auto &flag : prof.cflags)
             common_flags += " " + dollars(platform::command_line({{flag}, {}, {}}));
 
         std::string ninja = "cc = " + dollars(platform::command_line({{cc}, {}, {}})) + "\n";
         ninja += "ar = " + platform::archiver() + "\n";
+        ninja += "rc = " + platform::resource_compiler() + "\n";
         ninja += "cflags = -std=" + m.c_standard + " " + common_flags + "\n";
         ninja += "asflags = " + common_flags + "\n";
+        std::string rcflags = "/Iinclude /Isrc";
+        for (const auto &dir : m.build.include_dirs)
+            rcflags += " " + dollars(platform::command_line({{"/I" + dir}, {}, {}}));
+        for (const auto &def : m.build.defines)
+            rcflags += " " + dollars(platform::command_line({{"/D" + def}, {}, {}}));
+        for (const auto &dir : deps.include_dirs)
+            rcflags +=
+                " " + dollars(platform::command_line({{"/I" + dir.generic_string()}, {}, {}}));
+        for (const auto &def : deps.defines)
+            rcflags += " " + dollars(platform::command_line({{"/D" + def}, {}, {}}));
+        for (const auto &flag : m.build.cflags) {
+            if (flag.rfind("-I", 0) == 0 && flag.size() > 2)
+                rcflags += " " + dollars(platform::command_line({{"/I" + flag.substr(2)}, {}, {}}));
+            else if (flag.rfind("-D", 0) == 0 && flag.size() > 2)
+                rcflags += " " + dollars(platform::command_line({{"/D" + flag.substr(2)}, {}, {}}));
+        }
+        ninja += "rcflags = " + rcflags + "\n";
 
         std::string libs;
         for (const auto &library : deps.libraries)
             libs += " " + platform::command_line({{library.generic_string()}, {}, {}});
         for (const auto &arg : deps.link_args)
             libs += " " + platform::command_line({{arg}, {}, {}});
+        for (const auto &name : m.build.libs)
+            libs += " -l" + name;
         if (!has_nostdlib(m.build))
             for (const auto &name : platform::default_link_libs())
                 libs += " -l" + name;
         ninja += "libs =" + dollars(libs) + "\n";
 
         std::string ldflags;
+        if (prof.lto)
+            ldflags += " -flto";
         for (const auto &flag : m.build.ldflags)
+            ldflags += " " + dollars(platform::command_line({{flag}, {}, {}}));
+        for (const auto &flag : prof.ldflags)
             ldflags += " " + dollars(platform::command_line({{flag}, {}, {}}));
         if (!m.build.linker_script.empty())
             ldflags += " -T " + dollars(platform::command_line({{m.build.linker_script}, {}, {}}));
@@ -252,6 +307,8 @@ namespace crow {
                  "  depfile = $out.d\n  deps = gcc\n  description = Compiling $in\n";
         ninja += "rule as\n  command = $cc $asflags -c $in -o $out\n"
                  "  description = Assembling $in\n";
+        ninja += "rule rc\n  command = $rc /C 65001 $rcflags /fo $out $in\n"
+                 "  description = Compiling resource $in\n";
         ninja += "rule link\n  command = $cc $cflags $in $libs $ldflags -o $out\n"
                  "  description = Linking $out\n";
         ninja += "rule shared\n  command = $cc -shared $cflags $in $libs $ldflags -o $out\n"
@@ -261,9 +318,11 @@ namespace crow {
         std::string objects;
         for (const auto &source : sources) {
             std::string in = source.generic_string();
-            std::string object = escape((outdir / "obj" / source).generic_string() + ".obj");
-            ninja +=
-                "build " + object + ": " + (is_asm(source) ? "as" : "cc") + " " + escape(in) + "\n";
+            bool rc = is_rc(source);
+            std::string object =
+                escape((outdir / "obj" / source).generic_string() + (rc ? ".res" : ".obj"));
+            ninja += "build " + object + ": " + (rc ? "rc" : (is_asm(source) ? "as" : "cc")) + " " +
+                     escape(in) + "\n";
             objects += " " + object;
         }
         std::string rule = lib ? "archive" : (shared ? "shared" : "link");
@@ -305,6 +364,13 @@ namespace crow {
                 std::cout << platform::command_line(post) << std::endl;
             run_checked(post, {}, "post-build");
         };
+
+        if (!m.build.pre_build.empty()) {
+            Command pre{m.build.pre_build, root, {}};
+            if (verbose)
+                std::cout << platform::command_line(pre) << std::endl;
+            run_checked(pre, {}, "pre-build");
+        }
 
         Command command{{"ninja", "-f", file.generic_string()}, root, {}};
         if (verbose) {

@@ -1,4 +1,5 @@
 #include "manifest.hpp"
+#include "platform/platform.hpp"
 #include "util.hpp"
 #include <algorithm>
 #include <sstream>
@@ -60,13 +61,20 @@ namespace crow {
             d.rev = text_of(t, "rev");
             d.url = text_of(t, "url");
             d.sha256 = text_of(t, "sha256");
+            d.path = text_of(t, "path");
             d.build_system = text_of(t, "build-system");
+            d.preset = text_of(t, "preset");
+            d.install_component = text_of(t, "install-component");
             d.configure_args = list_of(t, "configure-args");
             d.build_args = list_of(t, "build-args");
             d.libs = list_of(t, "libs");
             d.include_dirs = list_of(t, "include-dirs");
-            if (d.git.empty() == d.url.empty())
-                fail("set exactly one of 'git' or 'url'");
+            int sources_count =
+                (!d.git.empty() ? 1 : 0) + (!d.url.empty() ? 1 : 0) + (!d.path.empty() ? 1 : 0);
+            if (sources_count != 1)
+                fail("set exactly one of 'git', 'url', or 'path'");
+            if (!d.path.empty() && (!d.tag.empty() || !d.rev.empty() || !d.sha256.empty()))
+                fail("'path' cannot be combined with 'tag', 'rev', or 'sha256'");
             if (!d.git.empty() && !d.tag.empty() && !d.rev.empty())
                 fail("set only one of 'tag' or 'rev'");
             if (!d.url.empty() && d.sha256.empty())
@@ -104,16 +112,60 @@ namespace crow {
             m.type != "custom")
             throw Error(file.string() + ": 'type' must be bin, lib, static, shared or custom");
 
-        if (const toml::table *build = root["build"].as_table()) {
-            m.build.cc = text_of(*build, "cc");
-            m.build.linker_script = text_of(*build, "linker-script");
-            m.build.output = text_of(*build, "output");
-            m.build.sources = list_of(*build, "sources");
-            m.build.cflags = list_of(*build, "cflags");
-            m.build.ldflags = list_of(*build, "ldflags");
-            m.build.command = list_of(*build, "command");
-            m.build.post_build = list_of(*build, "post-build");
-        }
+        auto merge_build = [&](const toml::table &t) {
+            if (auto v = text_of(t, "cc"); !v.empty())
+                m.build.cc = v;
+            if (auto v = text_of(t, "linker-script"); !v.empty())
+                m.build.linker_script = v;
+            if (auto v = text_of(t, "output"); !v.empty())
+                m.build.output = v;
+            if (auto v = text_of(t, "toolchain-file"); !v.empty())
+                m.build.toolchain_file = v;
+            auto append = [&](std::vector<std::string> &dst, const char *key) {
+                auto items = list_of(t, key);
+                dst.insert(dst.end(), items.begin(), items.end());
+            };
+            append(m.build.sources, "sources");
+            append(m.build.include_dirs, "include-dirs");
+            append(m.build.defines, "defines");
+            append(m.build.libs, "libs");
+            append(m.build.cflags, "cflags");
+            append(m.build.ldflags, "ldflags");
+            append(m.build.command, "command");
+            append(m.build.pre_build, "pre-build");
+            append(m.build.post_build, "post-build");
+        };
+        if (const toml::table *build = root["build"].as_table())
+            merge_build(*build);
+        if (const toml::table *target = root["target"].as_table())
+            if (const toml::table *os = (*target)[platform::os_name()].as_table())
+                merge_build(*os);
+
+        auto parse_profile = [&](const char *name, ProfileConfig &p) {
+            const toml::table *profiles = root["profile"].as_table();
+            if (!profiles)
+                return;
+            const toml::table *t = (*profiles)[name].as_table();
+            if (!t)
+                return;
+            p.opt_level = text_of(*t, "opt-level");
+            if (const toml::node *d = t->get("debug")) {
+                if (auto b = d->value<bool>())
+                    p.debug = *b ? 1 : 0;
+                else
+                    throw Error(std::string("'debug' must be a boolean"));
+            }
+            if (const toml::node *l = t->get("lto")) {
+                if (auto b = l->value<bool>())
+                    p.lto = *b;
+                else
+                    throw Error(std::string("'lto' must be a boolean"));
+            }
+            p.cflags = list_of(*t, "cflags");
+            p.ldflags = list_of(*t, "ldflags");
+        };
+        parse_profile("debug", m.debug_profile);
+        parse_profile("release", m.release_profile);
         if (m.type == "custom" && m.build.command.empty())
             throw Error(file.string() + ": 'type = \"custom\"' requires [build].command");
 
@@ -150,6 +202,7 @@ namespace crow {
         field("rev", dep.rev);
         field("url", dep.url);
         field("sha256", dep.sha256);
+        field("path", dep.path);
         field("build-system", dep.build_system);
 
         toml::table check = parse(block, file);

@@ -6,18 +6,28 @@
 namespace crow {
 
     struct Dependency {
-            std::string name, git, tag, rev, url, sha256, build_system;
+            std::string name, git, tag, rev, url, sha256, path, build_system, preset,
+                install_component;
             std::vector<std::string> configure_args, build_args, libs, include_dirs;
     };
 
     struct BuildConfig {
-            std::string cc, linker_script, output;
-            std::vector<std::string> sources, cflags, ldflags, command, post_build;
+            std::string cc, linker_script, output, toolchain_file;
+            std::vector<std::string> sources, include_dirs, defines, libs, cflags, ldflags, command,
+                pre_build, post_build;
+    };
+
+    struct ProfileConfig {
+            std::string opt_level;
+            int debug = -1;
+            bool lto = false;
+            std::vector<std::string> cflags, ldflags;
     };
 
     struct Manifest {
             std::string name, type = "bin", c_standard = "c17";
             BuildConfig build;
+            ProfileConfig debug_profile, release_profile;
             std::vector<Dependency> deps;
     };
 

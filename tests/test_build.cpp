@@ -1,5 +1,6 @@
 #include "build.hpp"
 #include "init.hpp"
+#include "platform/platform.hpp"
 #include "process.hpp"
 #include "util.hpp"
 #include <doctest/doctest.h>
@@ -130,4 +131,34 @@ TEST_CASE("remove_tree deletes nested read-only files and returns count")
     std::uintmax_t count = remove_tree(dir);
     CHECK(count >= 4);
     CHECK_FALSE(fs::exists(dir));
+}
+
+TEST_CASE("negated globs, build fields, target, profile, and path dependencies work")
+{
+    fs::path root = fs::temp_directory_path() / "crow tests" / ("flex-" + platform::process_id());
+    remove_tree(root);
+
+    fs::path local = root / "mylib";
+    init_project(local, "mylib", true);
+    write_file(local / "include" / "mylib.h", "int mylib_val(void);\n");
+    write_file(local / "src" / "lib.c", "int mylib_val(void) { return 10; }\n");
+
+    fs::path app = root / "app";
+    init_project(app, "app", false);
+    write_file(app / "crow.toml",
+               "[package]\nname = \"app\"\ntype = \"bin\"\n"
+               "[build]\nsources = [\"src/**/*.c\", \"!src/skip/*.c\", \"src/skip/keep.c\"]\n"
+               "include-dirs = [\"inc\"]\ndefines = [\"BASE=5\"]\n"
+               "[target.windows]\ndefines = [\"BONUS=2\"]\n"
+               "[profile.release]\nopt-level = \"2\"\n"
+               "[dependencies.mylib]\npath = \"../mylib\"\n");
+    write_file(app / "inc" / "vals.h", "#define INC_OK 1\n");
+    write_file(app / "src" / "skip" / "bad.c", "int bad_sym(void) { return 0; }\n");
+    write_file(app / "src" / "skip" / "keep.c", "int keep_val(void) { return 3; }\n");
+    write_file(app / "src" / "main.c",
+               "#include <mylib.h>\n#include <vals.h>\nint keep_val(void);\n"
+               "int main(void) { return mylib_val() + BASE + BONUS + keep_val() + INC_OK; }\n");
+
+    fs::path exe = build_project(app, true);
+    CHECK(run({{exe.string()}, {}, {}}, {}) == 21);
 }
