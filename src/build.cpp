@@ -1,4 +1,5 @@
 #include "build.hpp"
+#include "deps.hpp"
 #include "manifest.hpp"
 #include "platform/platform.hpp"
 #include "report.hpp"
@@ -41,8 +42,6 @@ namespace crow {
     void build_project(const fs::path &root, bool release, bool verbose)
     {
         Manifest m = load_manifest(root / "crow.toml");
-        if (!m.deps.empty())
-            throw Error("building dependencies is not implemented yet");
 
         std::vector<fs::path> sources;
         if (fs::is_directory(root / "src"))
@@ -53,6 +52,9 @@ namespace crow {
             throw Error("no .c files under src/");
         std::sort(sources.begin(), sources.end());
 
+        auto start = std::chrono::steady_clock::now();
+        DepsResult deps = build_deps(root, m, release, verbose);
+
         std::string env_cc = platform::environment_variable("CC");
         std::string cc = env_cc.empty() ? platform::default_compiler() : env_cc;
         bool lib = m.type == "lib";
@@ -61,11 +63,20 @@ namespace crow {
 
         std::string ninja = "cc = " + dollars(platform::command_line({{cc}, {}, {}})) + "\n";
         ninja += "ar = " + platform::archiver() + "\n";
-        ninja += "cflags = -std=" + m.c_standard + (release ? " -O2" : " -g -O0") +
-                 " -Iinclude -Isrc\n\n";
+        ninja +=
+            "cflags = -std=" + m.c_standard + (release ? " -O2" : " -g -O0") + " -Iinclude -Isrc";
+        for (const auto &dir : deps.include_dirs)
+            ninja += " " + dollars(platform::command_line({{"-I" + dir.generic_string()}, {}, {}}));
+        std::string libs;
+        for (const auto &library : deps.libraries)
+            libs += " " + platform::command_line({{library.generic_string()}, {}, {}});
+        for (const auto &arg : deps.link_args)
+            libs += " " + platform::command_line({{arg}, {}, {}});
+        ninja += "\nlibs =" + dollars(libs) + "\n\n";
         ninja += "rule cc\n  command = $cc $cflags -MMD -MF $out.d -c $in -o $out\n"
                  "  depfile = $out.d\n  deps = gcc\n  description = Building unit $in\n";
-        ninja += "rule link\n  command = $cc $cflags $in -o $out\n  description = Linking $out\n";
+        ninja +=
+            "rule link\n  command = $cc $cflags $in $libs -o $out\n  description = Linking $out\n";
         ninja += "rule archive\n  command = $ar rcs $out $in\n  description = Archiving $out\n\n";
 
         std::string objects;
@@ -76,7 +87,13 @@ namespace crow {
             objects += " " + object;
         }
         ninja += "build " + escape((outdir / output).generic_string()) + ": " +
-                 (lib ? "archive" : "link") + objects + "\n";
+                 (lib ? "archive" : "link") + objects;
+        if (!lib && !deps.libraries.empty()) {
+            ninja += " |";
+            for (const auto &library : deps.libraries)
+                ninja += " " + escape(library.generic_string());
+        }
+        ninja += "\n";
 
         fs::path file = outdir / "build.ninja";
         write_file(root / file, ninja);
@@ -96,7 +113,6 @@ namespace crow {
         TaskView view(std::cout, "[build] " + m.name + " (" + profile + ")", tty, color,
                       platform::terminal_width());
         NinjaReport report(view);
-        auto start = std::chrono::steady_clock::now();
         fs::path log = root / outdir / "build.log";
         std::ofstream log_file(log, std::ios::binary);
         int code = run_piped(command, [&](const std::string &chunk) {
@@ -112,7 +128,9 @@ namespace crow {
         std::string counts = "Built " + std::to_string(report.units()) + " units, " +
                              std::to_string(report.warnings()) + " warnings";
         if (code == 0)
-            view.summary({counts, std::string("Done (in ") + took + ")",
+            view.summary({counts,
+                          std::string("Done (in ") + took + "), " +
+                              std::to_string(deps.up_to_date) + " dependencies up to date",
                           "Output: " + (outdir / output).generic_string()});
         view.finish(code == 0);
         std::cout << report.diagnostics() << std::flush;

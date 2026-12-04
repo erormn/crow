@@ -1,4 +1,5 @@
 #include "build.hpp"
+#include "fetch.hpp"
 #include "init.hpp"
 #include "manifest.hpp"
 #include "util.hpp"
@@ -15,7 +16,8 @@ namespace {
                      "       crow add <name> --url <url> --sha256 <hash>\n"
                      "       crow remove <name>\n"
                      "       crow build [--release] [--verbose]\n"
-                     "       crow clean\n";
+                     "       crow clean\n"
+                     "       crow update [name]\n";
         return 2;
     }
 
@@ -66,7 +68,7 @@ namespace {
                 throw crow::Error("invalid dependency name '" + dep.name + "'");
             crow::add_dependency("crow.toml", dep);
             std::cout << "[add] " << dep.name << "\n  Recorded in crow.toml\n"
-                      << "  Building dependencies is not supported yet\n";
+                      << "  Fetched and built on the next crow build\n";
             return 0;
         }
 
@@ -87,6 +89,12 @@ namespace {
                     return usage();
             }
             crow::build_project(fs::current_path(), release, verbose);
+            return 0;
+        }
+
+        if (command == "update" && args.size() <= 2) {
+            crow::update_lock(fs::current_path(), args.size() == 2 ? args[1] : "");
+            std::cout << "[update]\n  Wrote crow.lock\n  Done\n";
             return 0;
         }
 

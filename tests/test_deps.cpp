@@ -1,0 +1,119 @@
+#include "build.hpp"
+#include "fetch.hpp"
+#include "init.hpp"
+#include "platform/platform.hpp"
+#include "process.hpp"
+#include "util.hpp"
+#include <doctest/doctest.h>
+
+using namespace crow;
+
+static fs::path base()
+{
+    return fs::temp_directory_path() / "crow tests" / "deps";
+}
+
+static void git(const fs::path &repo, std::vector<std::string> args)
+{
+    std::vector<std::string> argv = {"git", "-c", "user.name=t", "-c", "user.email=t@t.invalid"};
+    argv.insert(argv.end(), args.begin(), args.end());
+    capture({argv, repo, {}});
+}
+
+static void commit(const fs::path &repo, int value)
+{
+    write_file(repo / "one.c", "int one_value(void) { return " + std::to_string(value) + "; }\n");
+    git(repo, {"add", "-A"});
+    git(repo, {"commit", "-qm", "c"});
+    git(repo, {"tag", "-f", "v1"});
+}
+
+static fs::path library(const std::string &name, const std::string &build_file,
+                        const std::string &text)
+{
+    fs::path repo = base() / name;
+    remove_tree(repo);
+    write_file(repo / "one.h", "int one_value(void);\n");
+    write_file(repo / build_file, text);
+    git(repo, {"init", "-q"});
+    commit(repo, 7);
+    return repo;
+}
+
+static const char *cmake_lists =
+    "cmake_minimum_required(VERSION 3.20)\nproject(one C)\nadd_library(one STATIC one.c)\n"
+    "install(TARGETS one DESTINATION lib)\ninstall(FILES one.h DESTINATION include)\n";
+
+static const char *makefile =
+    "all: libone.a\n"
+    "one.o: one.c\n\t$(CC) -c one.c -o one.o\n"
+    "libone.a: one.o\n\t$(AR) rcs libone.a one.o\n"
+    "install: all\n\tmkdir -p \"$(PREFIX)/lib\" \"$(PREFIX)/include\"\n"
+    "\tcp libone.a \"$(PREFIX)/lib/\"\n\tcp one.h \"$(PREFIX)/include/\"\n";
+
+static fs::path app(const std::string &name, const fs::path &repo)
+{
+    fs::path dir = base() / name;
+    remove_tree(dir);
+    init_project(dir, name, false);
+    write_file(dir / "crow.toml", read_file(dir / "crow.toml") + "\n[dependencies.one]\ngit = '" +
+                                      repo.generic_string() + "'\ntag = \"v1\"\n");
+    write_file(dir / "src" / "main.c",
+               "#include <one.h>\nint main(void) { return one_value(); }\n");
+    return dir;
+}
+
+static int result(const fs::path &dir, const std::string &name)
+{
+    return run({{(dir / "target" / "debug" / (name + ".exe")).string()}, {}, {}}, fs::path());
+}
+
+TEST_CASE("a CMake dependency builds, stays locked and moves on update")
+{
+    platform::set_environment("CROW_CACHE", (base() / "cache").string());
+    fs::path repo = library("cm", "CMakeLists.txt", cmake_lists);
+    fs::path dir = app("usecm", repo);
+    build_project(dir, false);
+    CHECK(result(dir, "usecm") == 7);
+    CHECK(fs::exists(dir / "crow.lock"));
+
+    commit(repo, 9);
+    remove_tree(dir / "target");
+    build_project(dir, false);
+    CHECK(result(dir, "usecm") == 7);
+
+    update_lock(dir, "one");
+    build_project(dir, false);
+    CHECK(result(dir, "usecm") == 9);
+    CHECK_THROWS_AS(update_lock(dir, "nope"), Error);
+}
+
+TEST_CASE("a Make dependency builds through MSYS2")
+{
+    platform::set_environment("CROW_CACHE", (base() / "cache").string());
+    fs::path dir = app("usemk", library("mk", "Makefile", makefile));
+    build_project(dir, false);
+    CHECK(result(dir, "usemk") == 7);
+}
+
+TEST_CASE("an archive with the wrong hash is rejected and not cached")
+{
+    platform::set_environment("CROW_CACHE", (base() / "cache2").string());
+    remove_tree(base() / "cache2");
+    write_file(base() / "arc" / "pkg" / "a.txt", "a");
+    capture({{"tar", "-cf", "pkg.tar", "pkg"}, base() / "arc", {}});
+    Dependency d;
+    d.name = "arc";
+    d.url = "file:///" + (base() / "arc" / "pkg.tar").generic_string();
+    d.sha256 = std::string(64, '0');
+    std::string url = d.url;
+    for (size_t at; (at = url.find(' ')) != std::string::npos;)
+        url.replace(at, 1, "%20");
+    d.url = url;
+    Lock lock;
+    CHECK_THROWS_AS(fetch(d, lock), Error);
+    for (const auto &entry : fs::directory_iterator(base() / "cache2"))
+        CHECK(entry.path().extension() == ".log");
+    d.sha256 = platform::sha256(base() / "arc" / "pkg.tar");
+    CHECK(fs::exists(fetch(d, lock) / "a.txt"));
+}

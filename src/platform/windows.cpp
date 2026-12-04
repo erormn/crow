@@ -2,6 +2,7 @@
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include <cctype>
 #include <ostream>
 #include <windows.h>
 
@@ -90,6 +91,54 @@ namespace crow {
             char buffer[32767];
             DWORD size = GetEnvironmentVariableA(name, buffer, sizeof buffer);
             return size && size < sizeof buffer ? std::string(buffer, size) : std::string();
+        }
+
+        std::string ranlib()
+        {
+            return "llvm-ranlib";
+        }
+
+        std::string unix_tool(const std::string &name)
+        {
+            std::string root = environment_variable("CROW_MSYS2");
+            fs::path tool =
+                fs::path(root.empty() ? "C:/msys64" : root) / "usr" / "bin" / (name + ".exe");
+            if (!fs::exists(tool))
+                throw Error(tool.string() + " not found: install MSYS2 or set CROW_MSYS2");
+            return tool.string();
+        }
+
+        std::map<std::string, std::string> unix_environment()
+        {
+            std::string bin = fs::path(unix_tool("sh")).parent_path().string();
+            return {{"PATH", environment_variable("PATH") + ";" + bin}};
+        }
+
+        void set_environment(const char *name, const std::string &value)
+        {
+            SetEnvironmentVariableA(name, value.c_str());
+        }
+
+        fs::path cache_dir()
+        {
+            std::string dir = environment_variable("CROW_CACHE");
+            if (!dir.empty())
+                return dir;
+            return fs::path(environment_variable("LOCALAPPDATA")) / "crow" / "cache";
+        }
+
+        std::string sha256(const fs::path &file)
+        {
+            std::string text =
+                capture({{"certutil", "-hashfile", file.string(), "SHA256"}, {}, {}});
+            size_t start = text.find('\n') + 1;
+            std::string hash;
+            for (size_t i = start; i < text.size() && text[i] != '\n'; ++i)
+                if (std::isxdigit((unsigned char)text[i]))
+                    hash += (char)std::tolower((unsigned char)text[i]);
+            if (hash.size() != 64)
+                throw Error("cannot hash " + file.string());
+            return hash;
         }
 
         std::string default_compiler()

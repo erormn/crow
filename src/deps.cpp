@@ -1,0 +1,270 @@
+#include "deps.hpp"
+#include "fetch.hpp"
+#include "platform/platform.hpp"
+#include "process.hpp"
+#include "ui.hpp"
+#include "util.hpp"
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+
+namespace crow {
+
+    namespace {
+
+        std::string detect(const fs::path &src, const Dependency &dep)
+        {
+            if (!dep.build_system.empty())
+                return dep.build_system;
+            if (fs::exists(src / "CMakeLists.txt"))
+                return "cmake";
+            if (fs::exists(src / "configure") || fs::exists(src / "configure.ac"))
+                return "autotools";
+            if (fs::exists(src / "Makefile"))
+                return "make";
+            throw Error("dependency '" + dep.name +
+                        "': no CMakeLists.txt, configure or Makefile found");
+        }
+
+        class Steps {
+            public:
+                Steps(const std::string &title, const fs::path &log, bool verbose)
+                    : log_path_(log), log_(log, std::ios::binary), verbose_(verbose),
+                      tty_(platform::is_terminal()),
+                      view_(std::cout, title, tty_ && !verbose,
+                            tty_ && platform::environment_variable("NO_COLOR").empty(),
+                            platform::terminal_width())
+                {
+                }
+
+                void run(const Command &command, const std::string &what)
+                {
+                    if (verbose_)
+                        std::cout << platform::command_line(command) << std::endl;
+                    std::string pending;
+                    int code = run_piped(command, [&](const std::string &chunk) {
+                        log_ << chunk;
+                        if (verbose_)
+                            std::cout << chunk;
+                        pending += chunk;
+                        for (size_t at; (at = pending.find('\n')) != std::string::npos;) {
+                            take(pending.substr(0, at));
+                            pending.erase(0, at + 1);
+                        }
+                    });
+                    if (code == 0)
+                        return;
+                    log_.flush();
+                    view_.finish(false);
+                    std::cout << error_;
+                    throw Error(what + " failed\n  Command: " + platform::command_line(command) +
+                                "\n  Log: " + log_path_.string());
+                }
+
+                void done()
+                {
+                    view_.summary({std::to_string(lines_) + " lines of output, " +
+                                       std::to_string(warnings_) + " warnings",
+                                   "Done", "Log: " + log_path_.string()});
+                    view_.finish(true);
+                }
+
+            private:
+                void take(const std::string &line)
+                {
+                    ++lines_;
+                    if (line.find("warning:") != std::string::npos)
+                        ++warnings_;
+                    if ((error_lines_ > 0 || line.find("error") != std::string::npos ||
+                         line.find("Error") != std::string::npos) &&
+                        error_lines_ < 8) {
+                        error_ += line + "\n";
+                        ++error_lines_;
+                    }
+                    view_.line(line);
+                }
+
+                fs::path log_path_;
+                std::ofstream log_;
+                bool verbose_;
+                bool tty_;
+                TaskView view_;
+                std::string error_;
+                int error_lines_ = 0;
+                int lines_ = 0;
+                int warnings_ = 0;
+        };
+
+        void build_one(const Dependency &dep, const std::string &system, const fs::path &work,
+                       const fs::path &prefix, const std::vector<fs::path> &earlier,
+                       const std::string &cc, bool release, Steps &steps)
+        {
+            std::string what = "building " + dep.name;
+            std::string to = prefix.generic_string();
+            std::string paths, cpp, ld;
+            for (const auto &p : earlier) {
+                paths += (paths.empty() ? "" : ";") + p.generic_string();
+                cpp += "-I\"" + p.generic_string() + "/include\" ";
+                ld += "-L\"" + p.generic_string() + "/lib\" ";
+            }
+            auto add = [](Command &c, const std::vector<std::string> &more) {
+                c.argv.insert(c.argv.end(), more.begin(), more.end());
+            };
+
+            if (system == "cmake") {
+                std::string build = (work / "crow-build").generic_string();
+                Command configure{
+                    {"cmake", "-S", work.generic_string(), "-B", build, "-G", "Ninja",
+                     "-DCMAKE_C_COMPILER=" + cc, "-DCMAKE_INSTALL_PREFIX=" + to,
+                     "-DCMAKE_PREFIX_PATH=" + paths, "-DCMAKE_INSTALL_LIBDIR=lib",
+                     "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
+                     "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+                     std::string("-DCMAKE_BUILD_TYPE=") + (release ? "Release" : "Debug")},
+                    {},
+                    {}};
+                add(configure, dep.configure_args);
+                steps.run(configure, what + " (configure)");
+                Command compile{{"cmake", "--build", build}, {}, {}};
+                if (!dep.build_args.empty()) {
+                    compile.argv.push_back("--");
+                    add(compile, dep.build_args);
+                }
+                steps.run(compile, what);
+                steps.run({{"cmake", "--install", build}, {}, {}}, what + " (install)");
+                return;
+            }
+
+            std::map<std::string, std::string> env = platform::unix_environment();
+            env["CPPFLAGS"] = cpp;
+            env["LDFLAGS"] = ld;
+            std::vector<std::string> tools = {"CC=" + cc, "AR=" + platform::archiver(),
+                                              "RANLIB=" + platform::ranlib()};
+
+            if (system == "autotools") {
+                if (!fs::exists(work / "configure"))
+                    steps.run({{platform::unix_tool("sh"), "-c", "autoreconf -i"}, work, env},
+                              what + " (autoreconf)");
+                Command configure{{platform::unix_tool("sh"), "./configure", "--prefix=" + to,
+                                   "--enable-static", "--disable-shared"},
+                                  work,
+                                  env};
+                add(configure, tools);
+                add(configure, dep.configure_args);
+                steps.run(configure, what + " (configure)");
+            }
+
+            Command make{{platform::unix_tool("make")}, work, env};
+            if (system == "make") {
+                add(make, tools);
+                add(make, dep.configure_args);
+            }
+            Command install = make;
+            add(make, dep.build_args);
+            steps.run(make, what);
+            add(install, {"install", "PREFIX=" + to});
+            add(install, dep.build_args);
+            steps.run(install, what + " (install; set build-args if this Makefile differs)");
+        }
+
+        void collect(const Dependency &dep, const fs::path &prefix, DepsResult &out)
+        {
+            std::vector<fs::path> includes;
+            if (dep.include_dirs.empty())
+                includes.push_back(prefix / "include");
+            for (const auto &dir : dep.include_dirs)
+                includes.push_back(prefix / dir);
+
+            std::vector<fs::path> found;
+            std::vector<std::string> system;
+            if (dep.libs.empty()) {
+                for (const char *dir : {"lib", "lib64"})
+                    if (fs::is_directory(prefix / dir))
+                        for (const auto &entry : fs::directory_iterator(prefix / dir))
+                            if (entry.path().extension() == ".lib" ||
+                                entry.path().extension() == ".a")
+                                found.push_back(entry.path());
+                std::sort(found.begin(), found.end());
+                if (found.empty())
+                    throw Error("dependency '" + dep.name +
+                                "': no libraries installed; set 'libs' in crow.toml");
+            }
+            for (const auto &name : dep.libs) {
+                bool matched = false;
+                for (const std::string &file :
+                     {name + ".lib", "lib" + name + ".a", "lib" + name + ".lib"}) {
+                    if (fs::exists(prefix / "lib" / file)) {
+                        found.push_back(prefix / "lib" / file);
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched)
+                    system.push_back("-l" + name);
+            }
+
+            out.include_dirs.insert(out.include_dirs.end(), includes.begin(), includes.end());
+            out.libraries.insert(out.libraries.begin(), found.begin(), found.end());
+            out.link_args.insert(out.link_args.begin(), system.begin(), system.end());
+        }
+
+    }
+
+    DepsResult build_deps(const fs::path &root, const Manifest &manifest, bool release,
+                          bool verbose)
+    {
+        DepsResult result;
+        Lock old = load_lock(root / "crow.lock");
+        Lock lock;
+        for (const auto &dep : manifest.deps)
+            if (old.count(dep.name))
+                lock[dep.name] = old[dep.name];
+
+        std::string env_cc = platform::environment_variable("CC");
+        std::string cc = env_cc.empty() ? platform::default_compiler() : env_cc;
+        fs::path deps = fs::absolute(root) / "target" / (release ? "release" : "debug") / "deps";
+        std::vector<fs::path> earlier;
+        std::string chain = cc;
+        int index = 0;
+
+        for (const auto &dep : manifest.deps) {
+            ++index;
+            fs::path source = fetch(dep, lock);
+            save_lock(root / "crow.lock", lock);
+            std::string system = detect(source, dep);
+
+            chain += "\n" + dep.name + " " + lock[dep.name].resolved + " " + system;
+            for (const auto *list : {&dep.configure_args, &dep.build_args}) {
+                chain += " |";
+                for (const auto &arg : *list)
+                    chain += " " + arg;
+            }
+
+            fs::path prefix = deps / dep.name;
+            fs::path stamp = deps / (dep.name + ".stamp");
+            if (fs::exists(stamp) && read_file(stamp) == chain) {
+                ++result.up_to_date;
+            } else {
+                fs::path work = deps / (dep.name + ".src");
+                fs::remove(stamp);
+                remove_tree(prefix);
+                remove_tree(work);
+                fs::create_directories(deps);
+                fs::copy(source, work, fs::copy_options::recursive);
+                Steps steps("[build " + std::to_string(index) + "/" +
+                                std::to_string(manifest.deps.size()) + "] " + dep.name + " (" +
+                                system + ")",
+                            deps / (dep.name + ".log"), verbose);
+                build_one(dep, system, work, prefix, earlier, cc, release, steps);
+                steps.done();
+                write_file(stamp, chain);
+            }
+            collect(dep, prefix, result);
+            earlier.push_back(prefix);
+        }
+
+        if (!manifest.deps.empty() || !old.empty())
+            save_lock(root / "crow.lock", lock);
+        return result;
+    }
+
+}
