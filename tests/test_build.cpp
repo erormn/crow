@@ -19,7 +19,7 @@ TEST_CASE("a new program builds and runs from a path with spaces and $")
 {
     fs::path dir = project("hello", false);
     build_project(dir, false);
-    fs::path exe = dir / "target" / "debug" / "hello.exe";
+    fs::path exe = dir / "target" / "debug" / ("hello" + platform::exe_suffix());
     CHECK(capture({{exe.string()}, {}, {}}).find("Hello from hello") != std::string::npos);
 }
 
@@ -29,7 +29,7 @@ TEST_CASE("release builds a library, and same-named sources do not collide")
     write_file(dir / "src" / "a" / "x.c", "int a(void) { return 1; }\n");
     write_file(dir / "src" / "b" / "x.c", "int b(void) { return 2; }\n");
     build_project(dir, true);
-    CHECK(fs::exists(dir / "target" / "release" / "mylib.lib"));
+    CHECK(fs::exists(dir / "target" / "release" / ("mylib" + platform::library_suffix())));
 }
 
 TEST_CASE("changing a header rebuilds")
@@ -38,7 +38,7 @@ TEST_CASE("changing a header rebuilds")
     write_file(dir / "include" / "v.h", "#define V 1\n");
     write_file(dir / "src" / "main.c", "#include <v.h>\nint main(void) { return V; }\n");
     build_project(dir, false);
-    fs::path exe = dir / "target" / "debug" / "hdr.exe";
+    fs::path exe = dir / "target" / "debug" / ("hdr" + platform::exe_suffix());
     CHECK(run({{exe.string()}, {}, {}}, {}) == 1);
     write_file(dir / "include" / "v.h", "#define V 2\n");
     fs::last_write_time(dir / "include" / "v.h",
@@ -63,26 +63,33 @@ TEST_CASE("compile_commands.json is generated on build")
     CHECK(json.find("main.c") != std::string::npos);
 }
 
-TEST_CASE("shared type builds a dll")
+TEST_CASE("shared type builds a shared library")
 {
     fs::path dir = project("sharedlib", true);
     write_file(dir / "crow.toml", "[package]\nname = \"sharedlib\"\ntype = \"shared\"\n");
+#ifdef _WIN32
     write_file(dir / "src" / "lib.c", "__declspec(dllexport) int api(void) { return 42; }\n");
+#else
+    write_file(dir / "src" / "lib.c", "int api(void) { return 42; }\n");
+#endif
     fs::path out = build_project(dir, false);
-    CHECK(out.filename() == "sharedlib.dll");
+    CHECK(out.filename() == ("sharedlib" + platform::shared_library_suffix()));
     CHECK(fs::exists(out));
 }
 
 TEST_CASE("build table supports globs, custom output, and post-build")
 {
     fs::path dir = project("globbed", false);
+    std::string out_name = "custom" + platform::exe_suffix();
     write_file(dir / "crow.toml", "[package]\nname = \"globbed\"\ntype = \"bin\"\n"
                                   "[build]\nsources = [\"extra/*.c\"]\ncflags = [\"-DVAL=9\"]\n"
-                                  "output = \"custom.exe\"\n"
-                                  "post-build = [\"cmd\", \"/c\", \"echo\", \"{output}\"]\n");
+                                  "output = \"" +
+                                      out_name +
+                                      "\"\n"
+                                      "post-build = [\"cmake\", \"-E\", \"echo\", \"{output}\"]\n");
     write_file(dir / "extra" / "entry.c", "int main(void) { return VAL; }\n");
     fs::path out = build_project(dir, false);
-    CHECK(out.filename() == "custom.exe");
+    CHECK(out.filename() == out_name);
     CHECK(run({{out.string()}, {}, {}}, {}) == 9);
 }
 
@@ -100,7 +107,7 @@ TEST_CASE("custom type runs build.command")
 {
     fs::path dir = project("custom", false);
     write_file(dir / "crow.toml", "[package]\nname = \"custom\"\ntype = \"custom\"\n"
-                                  "[build]\ncommand = [\"cmd\", \"/c\", \"echo\", \"ok\"]\n");
+                                  "[build]\ncommand = [\"cmake\", \"-E\", \"echo\", \"ok\"]\n");
     build_project(dir, false);
 }
 
@@ -149,9 +156,11 @@ TEST_CASE("negated globs, build fields, target, profile, and path dependencies w
                "[package]\nname = \"app\"\ntype = \"bin\"\n"
                "[build]\nsources = [\"src/**/*.c\", \"!src/skip/*.c\", \"src/skip/keep.c\"]\n"
                "include-dirs = [\"inc\"]\ndefines = [\"BASE=5\"]\n"
-               "[target.windows]\ndefines = [\"BONUS=2\"]\n"
-               "[profile.release]\nopt-level = \"2\"\n"
-               "[dependencies.mylib]\npath = \"../mylib\"\n");
+               "[target." +
+                   platform::os_name() +
+                   "]\ndefines = [\"BONUS=2\"]\n"
+                   "[profile.release]\nopt-level = \"2\"\n"
+                   "[dependencies.mylib]\npath = \"../mylib\"\n");
     write_file(app / "inc" / "vals.h", "#define INC_OK 1\n");
     write_file(app / "src" / "skip" / "bad.c", "int bad_sym(void) { return 0; }\n");
     write_file(app / "src" / "skip" / "keep.c", "int keep_val(void) { return 3; }\n");

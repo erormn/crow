@@ -90,7 +90,9 @@ TEST_CASE("target.windows, profile, build fields, and path dependencies are pars
     Manifest m = load_manifest(manifest_with(
         "[build]\ninclude-dirs = [\"inc\"]\ndefines = [\"A=1\"]\nlibs = [\"user32\"]\n"
         "pre-build = [\"echo\", \"pre\"]\n"
-        "[target.windows]\ndefines = [\"WIN=1\"]\nlibs = [\"shlwapi\"]\n"
+        "[target." +
+        platform::os_name() +
+        "]\ndefines = [\"WIN=1\"]\nlibs = [\"shlwapi\"]\n"
         "[profile.release]\nopt-level = \"3\"\ndebug = true\nlto = true\n"
         "cflags = [\"-Wall\"]\nldflags = [\"-s\"]\n"
         "[dependencies.local]\npath = \"../local\"\n"));

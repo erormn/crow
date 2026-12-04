@@ -6,6 +6,7 @@
 #include "platform/platform.hpp"
 #include "process.hpp"
 #include "util.hpp"
+#include <algorithm>
 #include <doctest/doctest.h>
 
 using namespace crow;
@@ -48,7 +49,8 @@ static int use(const fs::path &base, const fs::path &library)
     write_file(dir / "src" / "main.c",
                "#include <one.h>\nint main(void) { return one_value(); }\n");
     build_project(dir, false);
-    return run({{(dir / "target" / "debug" / "app.exe").string()}, {}, {}}, fs::path());
+    return run({{(dir / "target" / "debug" / ("app" + platform::exe_suffix())).string()}, {}, {}},
+               fs::path());
 }
 
 static const char *lists =
@@ -72,8 +74,12 @@ TEST_CASE("pkg-config files give include folders and system libraries")
     REQUIRE(pc.include_dirs.size() == 1);
     CHECK(pc.include_dirs[0].generic_string() == "/elsewhere/include/one2");
     CHECK(pc.libs == std::vector<std::string>{"one", "user32", "gdi32"});
+#ifdef _WIN32
     CHECK(platform::is_system_library("user32"));
-    CHECK_FALSE(platform::is_system_library("z"));
+#else
+    CHECK(platform::is_system_library("pthread"));
+#endif
+    CHECK_FALSE(platform::is_system_library("crow-no-such-lib"));
 }
 
 TEST_CASE("an old CMake library in build/cmake is found and built")
@@ -242,10 +248,16 @@ TEST_CASE("zero-build-system C sources are compiled directly and main files are 
     CHECK(use(base, library) == 7);
 }
 
-TEST_CASE("default link libs include winmm, ws2_32, and dbghelp")
+TEST_CASE("default link libs include OS system libraries")
 {
     std::vector<std::string> libs = platform::default_link_libs();
+#ifdef _WIN32
     CHECK(std::find(libs.begin(), libs.end(), "winmm") != libs.end());
     CHECK(std::find(libs.begin(), libs.end(), "ws2_32") != libs.end());
     CHECK(std::find(libs.begin(), libs.end(), "dbghelp") != libs.end());
+#elif defined(__linux__)
+    CHECK(std::find(libs.begin(), libs.end(), "m") != libs.end());
+#else
+    CHECK(libs.empty());
+#endif
 }

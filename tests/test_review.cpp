@@ -80,7 +80,7 @@ TEST_CASE("import libraries are not linked")
         "install(FILES one.h DESTINATION include)\n";
     app(base / "app", repo(base / "lib", "CMakeLists.txt", lists), "v1");
     CHECK(failure(base / "app") == "");
-    fs::path exe = base / "app" / "target" / "debug" / "app.exe";
+    fs::path exe = base / "app" / "target" / "debug" / ("app" + platform::exe_suffix());
     CHECK(run({{exe.string()}, {}, {}}, fs::path()) == 7);
 }
 
@@ -133,7 +133,7 @@ TEST_CASE("a library with only headers is used without a build step")
                "#include <one.h>\nint one_value(void) { return 5; }\n"
                "int main(void) { return one_value(); }\n");
     CHECK(failure(base / "app") == "");
-    fs::path exe = base / "app" / "target" / "debug" / "app.exe";
+    fs::path exe = base / "app" / "target" / "debug" / ("app" + platform::exe_suffix());
     CHECK(run({{exe.string()}, {}, {}}, fs::path()) == 5);
 }
 

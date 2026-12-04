@@ -253,6 +253,8 @@ namespace crow {
             common_flags += " " + dollars(platform::command_line({{"-D" + def}, {}, {}}));
         if (prof.lto)
             common_flags += " -flto";
+        if (shared && platform::os_name() != "windows")
+            common_flags += " -fPIC";
         for (const auto &flag : m.build.cflags)
             common_flags += " " + dollars(platform::command_line({{flag}, {}, {}}));
         for (const auto &flag : prof.cflags)

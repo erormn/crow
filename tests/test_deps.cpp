@@ -65,7 +65,8 @@ static fs::path app(const std::string &name, const fs::path &repo)
 
 static int result(const fs::path &dir, const std::string &name)
 {
-    return run({{(dir / "target" / "debug" / (name + ".exe")).string()}, {}, {}}, fs::path());
+    return run({{(dir / "target" / "debug" / (name + platform::exe_suffix())).string()}, {}, {}},
+               fs::path());
 }
 
 TEST_CASE("a CMake dependency builds, stays locked and moves on update")

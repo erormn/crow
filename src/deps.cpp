@@ -395,7 +395,9 @@ namespace crow {
                 ninja += "build " + escape(obj) + ": cc " + escape(srcs[i].generic_string()) + "\n";
                 objects += " " + escape(obj);
             }
-            fs::path out_lib = prefix / "lib" / (dep.name + platform::library_suffix());
+            fs::path out_lib = prefix / "lib" /
+                               ((platform::os_name() == "windows" ? dep.name : "lib" + dep.name) +
+                                platform::library_suffix());
             ninja += "build " + escape(out_lib.generic_string()) + ": archive" + objects + "\n";
             write_file(build / "build.ninja", ninja);
 
@@ -587,7 +589,7 @@ namespace crow {
             env["CXXFLAGS"] = release ? "-O2" : "-g -O0";
             if (!pc_paths.empty())
                 env["PKG_CONFIG_PATH"] = pc_paths;
-            std::string cxx = cc == "clang" ? "clang++" : cc;
+            std::string cxx = cc == "clang" ? "clang++" : (cc == "cc" ? "c++" : cc);
             std::vector<std::string> tools = {"CC=" + cc, "CXX=" + cxx,
                                               "AR=" + platform::archiver(),
                                               "RANLIB=" + platform::ranlib()};
