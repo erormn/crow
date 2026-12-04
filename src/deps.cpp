@@ -1,4 +1,5 @@
 #include "deps.hpp"
+#include "cmake.hpp"
 #include "fetch.hpp"
 #include "pkgconfig.hpp"
 #include "platform/platform.hpp"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <set>
 
 namespace crow {
 
@@ -70,12 +72,13 @@ namespace crow {
                 {
                 }
 
-                void run(const Command &command, const std::string &what)
+                int attempt(const Command &command, std::string &output)
                 {
                     if (verbose_)
                         std::cout << platform::command_line(command) << std::endl;
                     std::string pending;
                     int code = run_piped(command, [&](const std::string &chunk) {
+                        output += chunk;
                         log_ << chunk;
                         if (verbose_)
                             std::cout << chunk;
@@ -85,9 +88,19 @@ namespace crow {
                             pending.erase(0, at + 1);
                         }
                     });
-                    if (code == 0)
-                        return;
                     log_.flush();
+                    return code;
+                }
+
+                void run(const Command &command, const std::string &what)
+                {
+                    std::string output;
+                    if (attempt(command, output) != 0)
+                        fail(command, what);
+                }
+
+                [[noreturn]] void fail(const Command &command, const std::string &what)
+                {
                     view_.finish(false);
                     std::cout << error_;
                     throw Error(what + " failed\n  Command: " + platform::command_line(command) +
@@ -165,19 +178,43 @@ namespace crow {
 
             if (system == "cmake") {
                 std::string build = (work / "crow-build").generic_string();
+                std::string env_cc = platform::environment_variable("CC");
                 Command configure{
                     {"cmake", "-S", work.generic_string(), "-B", build, "-G", "Ninja",
-                     "-DCMAKE_C_COMPILER=" + cc, "-DCMAKE_INSTALL_PREFIX=" + to,
-                     "-DCMAKE_PREFIX_PATH=" + paths, "-DCMAKE_INSTALL_LIBDIR=lib",
-                     "-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTING=OFF",
-                     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
-                     "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+                     "-DCMAKE_INSTALL_PREFIX=" + to, "-DCMAKE_PREFIX_PATH=" + paths,
+                     "-DCMAKE_INSTALL_LIBDIR=lib", "-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTING=OFF",
+                     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
                      std::string("-DCMAKE_BUILD_TYPE=") + (release ? "Release" : "Debug")},
                     {},
                     {}};
-                add(configure, dep.configure_args);
+                add(configure, platform::cmake_toolchain(env_cc));
+                add(configure, recipe_args(dep.name));
+                std::set<std::string> keep;
+                for (const auto &arg : dep.configure_args)
+                    if (arg.rfind("-D", 0) == 0)
+                        keep.insert(arg.substr(2, arg.find_first_of(":=") - 2));
+                std::vector<std::string> switched;
                 steps.phase(Phase::configure);
-                steps.run(configure, what + " (configure)");
+                for (int round = 0;; ++round) {
+                    Command attempt = configure;
+                    for (const auto &name : switched)
+                        attempt.argv.push_back("-D" + name + "=OFF");
+                    add(attempt, dep.configure_args);
+                    std::string output;
+                    int code = steps.attempt(attempt, output);
+                    CMakeCache cache = read_cmake_cache(work / "crow-build" / "CMakeCache.txt");
+                    std::vector<std::string> more =
+                        code != 0 ? missing_package_switches(output, cache, keep)
+                                  : optional_switches(cache, keep);
+                    for (const auto &name : switched)
+                        more.erase(std::remove(more.begin(), more.end(), name), more.end());
+                    if (more.empty() || round >= 8) {
+                        if (code != 0)
+                            steps.fail(attempt, what + " (configure)");
+                        break;
+                    }
+                    switched.insert(switched.end(), more.begin(), more.end());
+                }
                 steps.configured();
                 steps.phase(Phase::build);
                 Command compile{{"cmake", "--build", build}, {}, {}};
@@ -275,8 +312,7 @@ namespace crow {
                 includes.insert(includes.end(), pc.include_dirs.begin(), pc.include_dirs.end());
             if (dep.libs.empty())
                 for (const auto &name : pc.libs)
-                    if (!fs::exists(prefix / "lib" / (name + ".lib")) &&
-                        !fs::exists(prefix / "lib" / ("lib" + name + ".a")))
+                    if (platform::is_system_library(name))
                         system.push_back("-l" + name);
 
             out.include_dirs.insert(out.include_dirs.end(), includes.begin(), includes.end());
@@ -300,7 +336,7 @@ namespace crow {
         std::string cc = env_cc.empty() ? platform::default_compiler() : env_cc;
         fs::path deps = fs::absolute(root) / "target" / (release ? "release" : "debug") / "deps";
         std::vector<fs::path> earlier;
-        std::string chain = cc;
+        std::string chain = cc + " toolchain 2";
         int index = 0;
 
         for (const auto &dep : manifest.deps) {

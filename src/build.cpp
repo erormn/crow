@@ -72,6 +72,8 @@ namespace crow {
             libs += " " + platform::command_line({{library.generic_string()}, {}, {}});
         for (const auto &arg : deps.link_args)
             libs += " " + platform::command_line({{arg}, {}, {}});
+        for (const auto &name : platform::default_link_libs())
+            libs += " -l" + name;
         ninja += "\nlibs =" + dollars(libs) + "\n\n";
         ninja += "rule cc\n  command = $cc $cflags -MMD -MF $out.d -c $in -o $out\n"
                  "  depfile = $out.d\n  deps = gcc\n  description = Building unit $in\n";

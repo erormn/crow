@@ -1,6 +1,15 @@
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#define DOCTEST_CONFIG_IMPLEMENT
+#include "cmake.hpp"
 #include "process.hpp"
 #include <doctest/doctest.h>
+
+int main(int argc, char **argv)
+{
+    int wrapped = crow::compiler_wrapper_main(argc, argv);
+    if (wrapped >= 0)
+        return wrapped;
+    return doctest::Context(argc, argv).run();
+}
 
 using namespace crow;
 

@@ -1,0 +1,53 @@
+#include "cmake.hpp"
+#include "util.hpp"
+#include <doctest/doctest.h>
+
+using namespace crow;
+
+static CMakeCache cache_of(const std::string &text)
+{
+    fs::path file = fs::temp_directory_path() / "crow tests" / "cache" / "CMakeCache.txt";
+    write_file(file, text);
+    return read_cmake_cache(file);
+}
+
+TEST_CASE("extra parts that are on get switched off, user choices are kept")
+{
+    CMakeCache cache = cache_of("// c\nENABLE_CJSON_TEST:BOOL=ON\nGLFW_BUILD_EXAMPLES:BOOL=ON\n"
+                                "XZ_TOOL_XZDEC:BOOL=ON\nBUILD_CURL_EXE:BOOL=ON\n"
+                                "FT_DISABLE_ZLIB:BOOL=ON\nUSE_LATEST:BOOL=ON\n"
+                                "SDL_TESTS:BOOL=OFF\nZLIB_BUILD_TESTING:BOOL=ON\n"
+                                "MBEDTLS_FATAL_WARNINGS:BOOL=ON\nNAME:STRING=TEST\n");
+    std::vector<std::string> off = optional_switches(cache, {"ZLIB_BUILD_TESTING"});
+    CHECK(off == std::vector<std::string>{"BUILD_CURL_EXE", "ENABLE_CJSON_TEST",
+                                          "GLFW_BUILD_EXAMPLES", "MBEDTLS_FATAL_WARNINGS",
+                                          "XZ_TOOL_XZDEC"});
+}
+
+TEST_CASE("an optional package that cannot be found is switched off")
+{
+    CMakeCache cache = cache_of("CURL_USE_LIBPSL:BOOL=ON\nCURL_USE_OPENSSL:BOOL=ON\n"
+                                "USE_LIBPSL_STATIC:BOOL=OFF\n");
+    std::string output = "CMake Error at x:1 (message):\n  Could NOT find Libpsl (missing: "
+                         "LIBPSL_INCLUDE_DIR)\n";
+    CHECK(missing_package_switches(output, cache, {}) ==
+          std::vector<std::string>{"CURL_USE_LIBPSL"});
+    std::string config = "  Could not find a package configuration file provided by \"OpenSSL\"";
+    CHECK(missing_package_switches(config, cache, {}) ==
+          std::vector<std::string>{"CURL_USE_OPENSSL"});
+    CHECK(missing_package_switches("all fine", cache, {}).empty());
+}
+
+TEST_CASE("the compiler wrapper turns warnings-as-errors off before --")
+{
+    CHECK(wrap_compiler({"clang-cl", "/c", "-Werror", "--", "a.c"}) ==
+          std::vector<std::string>{"clang-cl", "/c", "-Werror", "-Wno-error", "--", "a.c"});
+    CHECK(wrap_compiler({"clang", "-c", "a.c"}) ==
+          std::vector<std::string>{"clang", "-c", "a.c", "-Wno-error"});
+}
+
+TEST_CASE("recipes add known settings by repository name")
+{
+    CHECK(recipe_args("mbedtls") == std::vector<std::string>{"-DGEN_FILES=ON"});
+    CHECK(recipe_args("zlib").empty());
+}

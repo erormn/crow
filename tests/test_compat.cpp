@@ -70,6 +70,8 @@ TEST_CASE("pkg-config files give include folders and system libraries")
     REQUIRE(pc.include_dirs.size() == 1);
     CHECK(pc.include_dirs[0].generic_string() == "/elsewhere/include/one2");
     CHECK(pc.libs == std::vector<std::string>{"one", "user32", "gdi32"});
+    CHECK(platform::is_system_library("user32"));
+    CHECK_FALSE(platform::is_system_library("z"));
 }
 
 TEST_CASE("an old CMake library in build/cmake is found and built")

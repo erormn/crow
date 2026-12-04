@@ -1,4 +1,5 @@
 #include "build.hpp"
+#include "cmake.hpp"
 #include "fetch.hpp"
 #include "init.hpp"
 #include "manifest.hpp"
@@ -177,6 +178,9 @@ namespace {
 
 int main(int argc, char **argv)
 {
+    int wrapped = crow::compiler_wrapper_main(argc, argv);
+    if (wrapped >= 0)
+        return wrapped;
     auto start = std::chrono::steady_clock::now();
     try {
         return dispatch({argv + 1, argv + argc}, start);

@@ -1,6 +1,7 @@
 #pragma once
 #include "process.hpp"
 #include <ostream>
+#include <vector>
 
 namespace crow::platform {
     std::string command_line(const Command &);
@@ -12,6 +13,10 @@ namespace crow::platform {
     int terminal_width();
     std::string environment_variable(const char *name);
     std::string ranlib();
+    std::filesystem::path self_path();
+    std::vector<std::string> cmake_toolchain(const std::string &cc_override);
+    std::vector<std::string> default_link_libs();
+    bool is_system_library(const std::string &name);
     bool is_import_library(const std::filesystem::path &library);
     std::string process_id();
     std::filesystem::path cache_dir();

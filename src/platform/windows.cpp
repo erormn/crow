@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <cctype>
 #include <ostream>
+#include <vector>
 #include <windows.h>
 
 namespace crow {
@@ -91,6 +92,78 @@ namespace crow {
             char buffer[32767];
             DWORD size = GetEnvironmentVariableA(name, buffer, sizeof buffer);
             return size && size < sizeof buffer ? std::string(buffer, size) : std::string();
+        }
+
+        fs::path self_path()
+        {
+            std::wstring buffer(32768, L'\0');
+            DWORD size = GetModuleFileNameW(nullptr, buffer.data(), (DWORD)buffer.size());
+            buffer.resize(size);
+            return fs::path(buffer);
+        }
+
+        std::vector<std::string> cmake_toolchain(const std::string &cc_override)
+        {
+            std::vector<std::string> args = {"-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
+                                             "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"};
+            if (!cc_override.empty()) {
+                args.push_back("-DCMAKE_C_COMPILER=" + cc_override);
+                return args;
+            }
+            std::string wrapper = self_path().generic_u8string() + ";__cc";
+            auto find = [](const char *tool) {
+                wchar_t found[MAX_PATH];
+                std::wstring name = widen(tool);
+                if (SearchPathW(nullptr, name.c_str(), L".exe", MAX_PATH, found, nullptr) == 0)
+                    throw Error(std::string(tool) + " not found on PATH; install LLVM");
+                return fs::path(found).generic_u8string();
+            };
+            args.push_back("-DCMAKE_C_COMPILER=" + find("clang-cl"));
+            args.push_back("-DCMAKE_CXX_COMPILER=" + find("clang-cl"));
+            args.push_back("-DCMAKE_LINKER=" + find("lld-link"));
+            args.push_back("-DCMAKE_AR=" + find("llvm-lib"));
+            args.push_back("-DCMAKE_RC_COMPILER=" + find("llvm-rc"));
+            args.push_back("-DCMAKE_C_COMPILER_LAUNCHER=" + wrapper);
+            args.push_back("-DCMAKE_CXX_COMPILER_LAUNCHER=" + wrapper);
+            return args;
+        }
+
+        std::vector<std::string> default_link_libs()
+        {
+            return {"kernel32", "user32",   "gdi32", "winspool", "shell32",
+                    "ole32",    "oleaut32", "uuid",  "comdlg32", "advapi32"};
+        }
+
+        bool is_system_library(const std::string &name)
+        {
+            static std::vector<fs::path> dirs = [] {
+                std::vector<fs::path> found;
+                std::string lib = environment_variable("LIB");
+                for (size_t start = 0; start <= lib.size();) {
+                    size_t end = lib.find(';', start);
+                    if (end == std::string::npos)
+                        end = lib.size();
+                    if (end > start)
+                        found.push_back(lib.substr(start, end - start));
+                    start = end + 1;
+                }
+                fs::path kits = fs::path(environment_variable("ProgramFiles(x86)")) /
+                                "Windows Kits" / "10" / "Lib";
+                std::error_code ignored;
+                if (fs::is_directory(kits, ignored))
+                    for (const auto &version : fs::directory_iterator(kits, ignored))
+                        for (const char *part : {"um", "ucrt"})
+                            found.push_back(version.path() / part / "x64");
+                return found;
+            }();
+            std::string file = name + ".lib";
+            for (char &c : file)
+                c = (char)std::tolower((unsigned char)c);
+            std::error_code ignored;
+            for (const auto &dir : dirs)
+                if (fs::exists(dir / file, ignored))
+                    return true;
+            return false;
         }
 
         bool is_import_library(const fs::path &library)
