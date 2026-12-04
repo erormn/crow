@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.24)
+project(crow LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include(FetchContent)
+FetchContent_Declare(doctest GIT_REPOSITORY https://github.com/doctest/doctest GIT_TAG v2.4.11)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+FetchContent_MakeAvailable(doctest)
+
+add_library(crowcore STATIC src/process.cpp)
+target_include_directories(crowcore PUBLIC src)
+
+enable_testing()
+add_executable(crow_tests tests/test_process.cpp)
+target_link_libraries(crow_tests PRIVATE crowcore doctest::doctest)
+add_test(NAME crow_tests COMMAND crow_tests)
