@@ -2,6 +2,7 @@
 #include "fetch.hpp"
 #include "platform/platform.hpp"
 #include "process.hpp"
+#include "report.hpp"
 #include "ui.hpp"
 #include "util.hpp"
 #include <algorithm>
@@ -65,7 +66,7 @@ namespace crow {
                 {
                     view_.summary({std::to_string(lines_) + " lines of output, " +
                                        std::to_string(warnings_) + " warnings",
-                                   "Done", "Log: " + log_path_.string()});
+                                   done_line(start_), "Log: " + log_path_.string()});
                     view_.finish(true);
                 }
 
@@ -87,6 +88,7 @@ namespace crow {
                 fs::path log_path_;
                 std::ofstream log_;
                 bool verbose_;
+                std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
                 bool tty_;
                 TaskView view_;
                 std::string error_;

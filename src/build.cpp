@@ -121,16 +121,12 @@ namespace crow {
         });
         report.flush();
 
-        char took[32];
-        std::snprintf(
-            took, sizeof took, "%.1fs",
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
         std::string counts = "Built " + std::to_string(report.units()) + " units, " +
                              std::to_string(report.warnings()) + " warnings";
         if (code == 0)
             view.summary({counts,
-                          std::string("Done (in ") + took + "), " +
-                              std::to_string(deps.up_to_date) + " dependencies up to date",
+                          done_line(start) + ", " + std::to_string(deps.up_to_date) +
+                              " dependencies up to date",
                           "Output: " + (outdir / output).generic_string()});
         view.finish(code == 0);
         std::cout << report.diagnostics() << std::flush;

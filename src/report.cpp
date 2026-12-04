@@ -3,6 +3,29 @@
 
 namespace crow {
 
+    namespace {
+
+        std::string timed(const char *word, std::chrono::steady_clock::time_point start)
+        {
+            char text[48];
+            std::snprintf(
+                text, sizeof text, "%s (in %.1fs)", word,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+            return text;
+        }
+
+    }
+
+    std::string done_line(std::chrono::steady_clock::time_point start)
+    {
+        return timed("Done", start);
+    }
+
+    std::string failed_line(std::chrono::steady_clock::time_point start)
+    {
+        return timed("Failed", start);
+    }
+
     NinjaReport::NinjaReport(TaskView &view) : view_(view)
     {
     }

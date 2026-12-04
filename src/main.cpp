@@ -2,6 +2,7 @@
 #include "fetch.hpp"
 #include "init.hpp"
 #include "manifest.hpp"
+#include "report.hpp"
 #include "util.hpp"
 #include <iostream>
 #include <map>
@@ -21,7 +22,8 @@ namespace {
         return 2;
     }
 
-    int dispatch(const std::vector<std::string> &args)
+    int dispatch(const std::vector<std::string> &args,
+                 std::chrono::steady_clock::time_point start)
     {
         namespace fs = std::filesystem;
         if (args.empty())
@@ -45,8 +47,8 @@ namespace {
             else
                 dir /= name;
             crow::init_project(dir, name, lib);
-            std::cout << "[init] " << name << "\n  Created project in " << dir.string()
-                      << "\n  Done\n";
+            std::cout << "[init] " << name << "\n  Created project in " << dir.string() << "\n  "
+                      << crow::done_line(start) << "\n";
             return 0;
         }
 
@@ -74,7 +76,8 @@ namespace {
 
         if (command == "remove" && args.size() == 2) {
             crow::remove_dependency("crow.toml", args[1]);
-            std::cout << "[remove] " << args[1] << "\n  Removed from crow.toml\n  Done\n";
+            std::cout << "[remove] " << args[1] << "\n  Removed from crow.toml\n  "
+                      << crow::done_line(start) << "\n";
             return 0;
         }
 
@@ -94,7 +97,7 @@ namespace {
 
         if (command == "update" && args.size() <= 2) {
             crow::update_lock(fs::current_path(), args.size() == 2 ? args[1] : "");
-            std::cout << "[update]\n  Wrote crow.lock\n  Done\n";
+            std::cout << "[update]\n  Wrote crow.lock\n  " << crow::done_line(start) << "\n";
             return 0;
         }
 
@@ -102,7 +105,8 @@ namespace {
             if (!fs::exists("crow.toml"))
                 throw crow::Error("no crow.toml here");
             auto removed = fs::remove_all("target");
-            std::cout << "[clean]\n  Removed " << removed << " files and folders\n  Done\n";
+            std::cout << "[clean]\n  Removed " << removed << " files and folders\n  "
+                      << crow::done_line(start) << "\n";
             return 0;
         }
 
@@ -113,8 +117,9 @@ namespace {
 
 int main(int argc, char **argv)
 {
+    auto start = std::chrono::steady_clock::now();
     try {
-        return dispatch({argv + 1, argv + argc});
+        return dispatch({argv + 1, argv + argc}, start);
     } catch (const std::exception &e) {
         std::cerr << "error: " << e.what() << '\n';
         return 1;

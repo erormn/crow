@@ -1,8 +1,12 @@
 #pragma once
 #include "ui.hpp"
+#include <chrono>
 #include <string>
 
 namespace crow {
+
+    std::string done_line(std::chrono::steady_clock::time_point start);
+    std::string failed_line(std::chrono::steady_clock::time_point start);
 
     class NinjaReport {
         public:
