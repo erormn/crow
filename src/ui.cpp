@@ -2,6 +2,7 @@
 #include "report.hpp"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 
 namespace crow {
 
@@ -57,10 +58,37 @@ namespace crow {
     {
         if (tty_)
             draw("running", "33");
+        if (tty_ && color_) {
+            active_ = true;
+            ticker_ = std::thread([this]() {
+                std::unique_lock<std::mutex> lock(mu_);
+                while (!cv_.wait_for(lock, std::chrono::milliseconds(80),
+                                     [this]() { return !active_; })) {
+                    draw("running", "33");
+                }
+            });
+        }
+    }
+
+    TaskView::~TaskView()
+    {
+        stop();
+    }
+
+    void TaskView::stop()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            active_ = false;
+        }
+        cv_.notify_one();
+        if (ticker_.joinable())
+            ticker_.join();
     }
 
     void TaskView::line(const std::string &text)
     {
+        std::lock_guard<std::mutex> lock(mu_);
         std::string cleaned = clean(text, width_ - 3);
         if (cleaned.empty())
             return;
@@ -73,13 +101,22 @@ namespace crow {
 
     void TaskView::replace(const std::string &text)
     {
+        std::lock_guard<std::mutex> lock(mu_);
         if (!tail_.empty())
             tail_.pop_back();
-        line(text);
+        std::string cleaned = clean(text, width_ - 3);
+        if (cleaned.empty())
+            return;
+        tail_.push_back(cleaned);
+        if (tail_.size() > 5)
+            tail_.pop_front();
+        if (tty_)
+            draw("running", "33");
     }
 
     void TaskView::summary(const std::vector<std::string> &lines)
     {
+        std::lock_guard<std::mutex> lock(mu_);
         tail_.clear();
         for (const auto &text : lines)
             tail_.push_back(clean(text, width_ - 3));
@@ -89,12 +126,16 @@ namespace crow {
 
     void TaskView::finish(bool ok)
     {
+        stop();
+        std::lock_guard<std::mutex> lock(mu_);
         draw(ok ? "done" : "failed", ok ? "32" : "31");
         out_.flush();
     }
 
     void TaskView::clear()
     {
+        stop();
+        std::lock_guard<std::mutex> lock(mu_);
         if (tty_ && drawn_) {
             out_ << "\x1b[" << drawn_ << "A\x1b[J";
             drawn_ = 0;
@@ -104,6 +145,8 @@ namespace crow {
 
     void TaskView::collapse(const std::string &label, const std::string &detail)
     {
+        stop();
+        std::lock_guard<std::mutex> lock(mu_);
         if (tty_ && drawn_)
             out_ << "\x1b[" << drawn_ << "A\x1b[J";
         std::string name = clean(label, width_ - 1);

@@ -1,7 +1,10 @@
 #pragma once
+#include <condition_variable>
 #include <deque>
+#include <mutex>
 #include <ostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace crow {
@@ -9,6 +12,9 @@ namespace crow {
     class TaskView {
         public:
             TaskView(std::ostream &out, std::string title, bool tty, bool color, int width);
+            ~TaskView();
+            TaskView(const TaskView &) = delete;
+            TaskView &operator=(const TaskView &) = delete;
             void line(const std::string &text);
             void replace(const std::string &text);
             void summary(const std::vector<std::string> &lines);
@@ -17,6 +23,7 @@ namespace crow {
             void collapse(const std::string &label, const std::string &detail);
 
         private:
+            void stop();
             void draw(const char *status, const char *code);
 
             std::ostream &out_;
@@ -27,6 +34,10 @@ namespace crow {
             int drawn_ = 0;
             size_t frame_ = 0;
             std::deque<std::string> tail_;
+            std::mutex mu_;
+            std::condition_variable cv_;
+            bool active_ = false;
+            std::thread ticker_;
     };
 
 }

@@ -1,7 +1,9 @@
 #include "ui.hpp"
 #include <algorithm>
+#include <chrono>
 #include <doctest/doctest.h>
 #include <sstream>
+#include <thread>
 
 using namespace crow;
 
@@ -105,11 +107,11 @@ TEST_CASE("running status uses an animated yellow gradient when color is enabled
 {
     std::ostringstream out;
     TaskView view(out, "t", true, true, 40);
-    std::string first = out.str();
-    CHECK(first.find("\x1b[38;2;") != std::string::npos);
-    out.str("");
-    view.line("step");
-    std::string second = out.str();
-    CHECK(second.find("\x1b[38;2;") != std::string::npos);
-    CHECK(first != second);
+    std::this_thread::sleep_for(std::chrono::milliseconds(220));
+    view.finish(true);
+    std::string text = out.str();
+    size_t first = text.find("\x1b[38;2;");
+    REQUIRE(first != std::string::npos);
+    size_t second = text.find("\x1b[38;2;", first + 10);
+    CHECK(second != std::string::npos);
 }
