@@ -1,8 +1,11 @@
 #include "cmake.hpp"
+#include "json.hpp"
+#include "platform/platform.hpp"
 #include "process.hpp"
 #include "util.hpp"
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <sstream>
 
 namespace crow {
@@ -119,6 +122,170 @@ namespace crow {
                     out.push_back(name);
                     break;
                 }
+        }
+        return out;
+    }
+
+    std::vector<std::pair<std::string, std::string>>
+    static_switches(const CMakeCache &cache, const std::set<std::string> &keep)
+    {
+        std::vector<std::pair<std::string, std::string>> out;
+        auto bsl = cache.find("BUILD_STATIC_LIBS");
+        if (bsl != cache.end() && !keep.count("BUILD_STATIC_LIBS") && !is_on(bsl->second))
+            out.emplace_back("BUILD_STATIC_LIBS", "ON");
+
+        auto ends_with = [](const std::string &s, const std::string &suffix) {
+            return s.size() >= suffix.size() &&
+                   s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+        };
+        for (const auto &[name, value] : cache) {
+            if (keep.count(name) || !is_on(value))
+                continue;
+            std::string prefix;
+            if (ends_with(name, "_SHARED_LIBS"))
+                prefix = name.substr(0, name.size() - 12);
+            else if (ends_with(name, "_SHARED"))
+                prefix = name.substr(0, name.size() - 7);
+            else
+                continue;
+            for (const std::string &candidate : {prefix + "_STATIC_LIBS", prefix + "_STATIC"}) {
+                auto found = cache.find(candidate);
+                if (found != cache.end() && !keep.count(candidate) && !is_on(found->second)) {
+                    out.emplace_back(name, "OFF");
+                    out.emplace_back(candidate, "ON");
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    void write_cmake_api_query(const fs::path &build_dir)
+    {
+        write_file(build_dir / ".cmake" / "api" / "v1" / "query" / "client-crow" / "codemodel-v2",
+                   "");
+    }
+
+    CMakeFileApi read_cmake_file_api(const fs::path &build_dir)
+    {
+        CMakeFileApi out;
+        fs::path reply = build_dir / ".cmake" / "api" / "v1" / "reply";
+        if (!fs::is_directory(reply))
+            return out;
+
+        std::vector<fs::path> indices;
+        for (const auto &entry : fs::directory_iterator(reply)) {
+            std::string name = entry.path().filename().string();
+            if (name.rfind("index-", 0) == 0 && entry.path().extension() == ".json")
+                indices.push_back(entry.path());
+        }
+        if (indices.empty())
+            return out;
+        std::sort(indices.begin(), indices.end());
+        Json index = parse_json(read_file(indices.back()));
+        std::string codemodel_file;
+        for (const auto &obj : index.get("objects").as_array()) {
+            if (obj.get("kind").as_string() == "codemodel") {
+                codemodel_file = obj.get("jsonFile").as_string();
+                break;
+            }
+        }
+        if (codemodel_file.empty() || !fs::exists(reply / codemodel_file))
+            return out;
+
+        Json codemodel = parse_json(read_file(reply / codemodel_file));
+        const auto &configs = codemodel.get("configurations").as_array();
+        if (configs.empty())
+            return out;
+
+        auto is_extra_name = [](const std::string &s) {
+            std::string up;
+            for (unsigned char c : s)
+                up += static_cast<char>(std::toupper(c));
+            for (const char *bad : {"TEST", "EXAMPLE", "BENCH", "DEMO", "FUZZ", "SAMPLE"})
+                if (up.find(bad) != std::string::npos)
+                    return true;
+            return false;
+        };
+
+        auto add_unique = [](std::vector<std::string> &list, const std::string &item) {
+            if (std::find(list.begin(), list.end(), item) == list.end())
+                list.push_back(item);
+        };
+
+        std::map<std::string, Json> targets_by_id;
+        std::vector<std::string> static_ids;
+        for (const auto &ref : configs[0].get("targets").as_array()) {
+            std::string file = ref.get("jsonFile").as_string();
+            if (file.empty() || !fs::exists(reply / file))
+                continue;
+            Json target = parse_json(read_file(reply / file));
+            if (target.get("type").as_string() != "STATIC_LIBRARY")
+                continue;
+            std::string name = target.get("name").as_string();
+            std::string folder = target.get("folder").get("name").as_string();
+            if (is_extra_name(name) || is_extra_name(folder))
+                continue;
+            std::string id = target.get("id").as_string();
+            targets_by_id[id] = std::move(target);
+            static_ids.push_back(id);
+        }
+
+        std::set<std::string> visited;
+        std::vector<std::string> post_order;
+        std::function<void(const std::string &)> visit = [&](const std::string &id) {
+            if (!visited.insert(id).second)
+                return;
+            auto it = targets_by_id.find(id);
+            if (it == targets_by_id.end())
+                return;
+            for (const auto &dep : it->second.get("dependencies").as_array())
+                visit(dep.get("id").as_string());
+            post_order.push_back(id);
+        };
+        for (const auto &id : static_ids)
+            visit(id);
+
+        std::reverse(post_order.begin(), post_order.end());
+        for (const auto &id : post_order) {
+            const Json &target = targets_by_id.at(id);
+            for (const auto &art : target.get("artifacts").as_array()) {
+                std::string rel = art.get("path").as_string();
+                if (!rel.empty()) {
+                    fs::path full = build_dir / rel;
+                    out.artifacts.push_back(full);
+                    add_unique(out.lib_order, full.filename().string());
+                }
+            }
+            for (const auto &cg : target.get("compileGroups").as_array()) {
+                for (const auto &def : cg.get("defines").as_array()) {
+                    std::string d = def.get("define").as_string();
+                    if (d.empty() || d == "NDEBUG" ||
+                        (d.size() >= 8 && d.compare(d.size() - 8, 8, "_EXPORTS") == 0))
+                        continue;
+                    if (d.find("STATIC") != std::string::npos ||
+                        d.find("WINAPI") != std::string::npos ||
+                        d.find("NO_EXPORTS") != std::string::npos)
+                        add_unique(out.defines, d);
+                }
+            }
+            for (const auto &frag : target.get("link").get("commandFragments").as_array()) {
+                if (frag.get("role").as_string() != "libraries")
+                    continue;
+                std::istringstream words(frag.get("fragment").as_string());
+                for (std::string word; words >> word;) {
+                    if (word.rfind("-l", 0) == 0)
+                        word = word.substr(2);
+                    else if (word.size() > 4 && word.compare(word.size() - 4, 4, ".lib") == 0 &&
+                             word.find('/') == std::string::npos &&
+                             word.find('\\') == std::string::npos)
+                        word = word.substr(0, word.size() - 4);
+                    else
+                        continue;
+                    if (!word.empty() && platform::is_system_library(word))
+                        add_unique(out.system_libs, word);
+                }
+            }
         }
         return out;
     }

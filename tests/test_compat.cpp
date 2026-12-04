@@ -1,5 +1,7 @@
 #include "build.hpp"
 #include "init.hpp"
+#include "json.hpp"
+#include "meson.hpp"
 #include "pkgconfig.hpp"
 #include "platform/platform.hpp"
 #include "process.hpp"
@@ -115,4 +117,135 @@ TEST_CASE("a Makefile with no install target falls back to the headers, also on 
     publish(library);
     CHECK(use(base, library) == 7);
     build_project(base / "app", false);
+}
+
+TEST_CASE("pkg-config files can point at themselves with pcfiledir")
+{
+    fs::path prefix = area("pcdir");
+    write_file(prefix / "lib" / "pkgconfig" / "one.pc",
+               "prefix=${pcfiledir}/../..\nCflags: -I${prefix}/include/one2\n");
+    PkgConfig pc = read_pkgconfig(prefix);
+    REQUIRE(pc.include_dirs.size() == 1);
+    CHECK(pc.include_dirs[0].lexically_normal() ==
+          (prefix / "include" / "one2").lexically_normal());
+}
+
+static void library_of(const fs::path &library, const std::string &build_file,
+                       const std::string &text)
+{
+    write_file(library / build_file, text);
+    git(library, {"init", "-q"});
+    publish(library);
+}
+
+TEST_CASE("a Make dependency gets optimization flags and parallel jobs")
+{
+    fs::path base = area("flags");
+    fs::path library = base / "lib";
+    write_file(library / "one.h", "int one_value(void);\n");
+    write_file(library / "one.c", "int one_value(void) { return 7; }\n");
+    library_of(library, "Makefile",
+               "all:\n\tcase \"$(MAKEFLAGS)\" in *-j*) ;; *) exit 1;; esac\n"
+               "\tcase \"$(CFLAGS)\" in *-O0*) ;; *) exit 1;; esac\n"
+               "\t$(CC) $(CFLAGS) -c one.c -o one.o\n\t$(AR) rcs libone.a one.o\n"
+               "install:\n\tmkdir -p \"$(PREFIX)/lib\" \"$(PREFIX)/include\"\n"
+               "\tcp libone.a \"$(PREFIX)/lib/\"\n\tcp one.h \"$(PREFIX)/include/\"\n");
+    CHECK(use(base, library) == 7);
+}
+
+TEST_CASE("headers under src are installed from src")
+{
+    fs::path base = area("srcheaders");
+    fs::path library = base / "lib";
+    library_of(library, "src/one.h", "static int one_value(void) { return 7; }\n");
+    CHECK(use(base, library) == 7);
+}
+
+TEST_CASE("headers in include/<name> and libraries in a lib subfolder are found")
+{
+    fs::path base = area("nested");
+    fs::path library = base / "lib";
+    write_file(library / "one.h", "int one_value(void);\n");
+    write_file(library / "one.c", "int one_value(void) { return 7; }\n");
+    library_of(library, "CMakeLists.txt",
+               "cmake_minimum_required(VERSION 3.20)\nproject(one C)\nadd_library(one STATIC "
+               "one.c)\ninstall(TARGETS one DESTINATION lib/static)\n"
+               "install(FILES one.h DESTINATION include/one)\n");
+    CHECK(use(base, library) == 7);
+}
+
+TEST_CASE("a library that defaults to shared is switched to its static option")
+{
+    fs::path base = area("pair");
+    fs::path library = base / "lib";
+    write_file(library / "one.h", "int one_value(void);\n");
+    write_file(library / "one.c", "int one_value(void) { return 7; }\n");
+    library_of(library, "CMakeLists.txt",
+               "cmake_minimum_required(VERSION 3.20)\nproject(one C)\n"
+               "option(ONE_SHARED \"\" ON)\noption(ONE_STATIC \"\" OFF)\n"
+               "if(ONE_STATIC)\nadd_library(one STATIC one.c)\n"
+               "install(TARGETS one DESTINATION lib)\nendif()\n"
+               "install(FILES one.h DESTINATION include)\n");
+    CHECK(use(base, library) == 7);
+}
+
+TEST_CASE("json parser and meson disable args work")
+{
+    Json obj = parse_json("{\"a\":true,\"b\":[1,\"hi\\n\"],\"c\":null}");
+    CHECK(obj.get("a").as_bool() == true);
+    CHECK(obj.get("b").as_array().size() == 2);
+    CHECK(obj.get("b").as_array()[1].as_string() == "hi\n");
+    CHECK(obj.get("c").is_null());
+
+    std::string opts = "[{\"name\":\"tests\",\"type\":\"boolean\",\"value\":true},"
+                       "{\"name\":\"examples\",\"type\":\"feature\",\"value\":\"enabled\"},"
+                       "{\"name\":\"werror\",\"type\":\"boolean\",\"value\":false},"
+                       "{\"name\":\"docs\",\"type\":\"boolean\",\"value\":true}]";
+    CHECK(meson_disable_args(opts, {"docs"}) ==
+          std::vector<std::string>{"-Dtests=false", "-Dexamples=disabled"});
+}
+
+TEST_CASE("pkg-config defines are propagated to project build")
+{
+    fs::path base = area("pcdefines");
+    fs::path library = base / "lib";
+    write_file(library / "one.h",
+               "#ifdef ONE_STATIC\nstatic int one_value(void) { return 7; }\n#endif\n");
+    write_file(library / "Makefile", "all:\n\techo ok\n");
+    write_file(library / "one.pc.in", "Cflags: -DONE_STATIC\n");
+    git(library, {"init", "-q"});
+    publish(library);
+
+    platform::set_environment("CROW_CACHE", (base / "cache").string());
+    fs::path dir = base / "app";
+    init_project(dir, "app", false);
+    write_file(dir / "crow.toml", read_file(dir / "crow.toml") + "\n[dependencies.one]\ngit = '" +
+                                      library.generic_string() + "'\ntag = \"v1\"\n");
+    write_file(dir / "src" / "main.c",
+               "#include <one.h>\nint main(void) { return one_value(); }\n");
+    fs::path prefix = dir / "target" / "debug" / "deps" / "one";
+    fs::create_directories(prefix / "lib" / "pkgconfig");
+    write_file(prefix / "lib" / "pkgconfig" / "one.pc", "Cflags: -DONE_STATIC\n");
+    PkgConfig pc = read_pkgconfig(prefix);
+    CHECK(pc.defines == std::vector<std::string>{"ONE_STATIC"});
+}
+
+TEST_CASE("zero-build-system C sources are compiled directly and main files are skipped")
+{
+    fs::path base = area("sources");
+    fs::path library = base / "lib";
+    write_file(library / "src" / "one.h", "int one_value(void);\n");
+    write_file(library / "src" / "one.c", "int one_value(void) { return 7; }\n");
+    write_file(library / "src" / "cli.c", "int main(void) { return 0; }\n");
+    git(library, {"init", "-q"});
+    publish(library);
+    CHECK(use(base, library) == 7);
+}
+
+TEST_CASE("default link libs include winmm, ws2_32, and dbghelp")
+{
+    std::vector<std::string> libs = platform::default_link_libs();
+    CHECK(std::find(libs.begin(), libs.end(), "winmm") != libs.end());
+    CHECK(std::find(libs.begin(), libs.end(), "ws2_32") != libs.end());
+    CHECK(std::find(libs.begin(), libs.end(), "dbghelp") != libs.end());
 }

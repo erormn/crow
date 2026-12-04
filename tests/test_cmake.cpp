@@ -1,4 +1,5 @@
 #include "cmake.hpp"
+#include "platform/platform.hpp"
 #include "util.hpp"
 #include <doctest/doctest.h>
 
@@ -6,7 +7,8 @@ using namespace crow;
 
 static CMakeCache cache_of(const std::string &text)
 {
-    fs::path file = fs::temp_directory_path() / "crow tests" / "cache" / "CMakeCache.txt";
+    fs::path file = fs::temp_directory_path() / "crow tests" / ("cache-" + platform::process_id()) /
+                    "CMakeCache.txt";
     write_file(file, text);
     return read_cmake_cache(file);
 }
@@ -50,4 +52,16 @@ TEST_CASE("recipes add known settings by repository name")
 {
     CHECK(recipe_args("mbedtls") == std::vector<std::string>{"-DGEN_FILES=ON"});
     CHECK(recipe_args("zlib").empty());
+}
+
+TEST_CASE("static_switches flips shared/static pairs and BUILD_STATIC_LIBS")
+{
+    CMakeCache cache = cache_of("BUILD_STATIC_LIBS:BOOL=OFF\nCARES_SHARED:BOOL=ON\n"
+                                "CARES_STATIC:BOOL=OFF\nKEEP_SHARED:BOOL=ON\n"
+                                "KEEP_STATIC:BOOL=OFF\n");
+    auto sw = static_switches(cache, {"KEEP_SHARED"});
+    CHECK(sw.size() == 3);
+    CHECK(sw[0] == std::pair<std::string, std::string>{"BUILD_STATIC_LIBS", "ON"});
+    CHECK(sw[1] == std::pair<std::string, std::string>{"CARES_SHARED", "OFF"});
+    CHECK(sw[2] == std::pair<std::string, std::string>{"CARES_STATIC", "ON"});
 }

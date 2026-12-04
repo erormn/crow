@@ -1,6 +1,7 @@
 #include "deps.hpp"
 #include "cmake.hpp"
 #include "fetch.hpp"
+#include "meson.hpp"
 #include "pkgconfig.hpp"
 #include "platform/platform.hpp"
 #include "process.hpp"
@@ -8,9 +9,12 @@
 #include "ui.hpp"
 #include "util.hpp"
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <iostream>
 #include <set>
+#include <sstream>
+#include <thread>
 
 namespace crow {
 
@@ -22,24 +26,150 @@ namespace crow {
             return kind == ".h" || kind == ".hpp" || kind == ".inl";
         }
 
+        bool is_ignored_dir(const std::string &name)
+        {
+            std::string low;
+            for (unsigned char c : name)
+                low += static_cast<char>(std::tolower(c));
+            return low == ".git" || low == "crow-build" || low.rfind("test", 0) == 0 ||
+                   low.rfind("example", 0) == 0 || low.rfind("bench", 0) == 0 ||
+                   low.rfind("demo", 0) == 0 || low.rfind("doc", 0) == 0 ||
+                   low.rfind("fuzz", 0) == 0 || low == "tools";
+        }
+
+        bool has_headers(const fs::path &dir)
+        {
+            if (!fs::is_directory(dir))
+                return false;
+            for (const auto &entry : fs::recursive_directory_iterator(dir))
+                if (entry.is_regular_file() && is_header(entry.path()))
+                    return true;
+            return false;
+        }
+
         void install_headers(const fs::path &source, const fs::path &prefix)
         {
-            fs::path from = fs::is_directory(source / "include") ? source / "include" : source;
-            for (const auto &entry : fs::recursive_directory_iterator(from)) {
-                if (!entry.is_regular_file() || !is_header(entry.path()))
+            fs::path from = source;
+            if (has_headers(source / "include"))
+                from = source / "include";
+            else if (has_headers(source / "src"))
+                from = source / "src";
+
+            for (fs::recursive_directory_iterator it(from), end; it != end; ++it) {
+                if (it->is_directory()) {
+                    if (from == source && is_ignored_dir(it->path().filename().string()))
+                        it.disable_recursion_pending();
                     continue;
-                fs::path to = prefix / "include" / entry.path().lexically_relative(from);
+                }
+                if (!it->is_regular_file() || !is_header(it->path()))
+                    continue;
+                fs::path to = prefix / "include" / it->path().lexically_relative(from);
                 fs::create_directories(to.parent_path());
-                fs::copy_file(entry.path(), to);
+                fs::copy_file(it->path(), to, fs::copy_options::overwrite_existing);
             }
+        }
+
+        void copy_source_tree(const fs::path &source, const fs::path &dest)
+        {
+            fs::create_directories(dest);
+            std::error_code ec;
+            for (fs::recursive_directory_iterator
+                     it(source, fs::directory_options::skip_permission_denied, ec),
+                 end;
+                 it != end; it.increment(ec)) {
+                if (ec) {
+                    ec.clear();
+                    continue;
+                }
+                if (it->path().filename() == ".git") {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                fs::path rel = it->path().lexically_relative(source);
+                fs::path target = dest / rel;
+                if (it->is_symlink(ec)) {
+                    fs::copy_symlink(it->path(), target, ec);
+                    ec.clear();
+                    continue;
+                }
+                if (it->is_directory(ec)) {
+                    fs::create_directories(target, ec);
+                    ec.clear();
+                    continue;
+                }
+                if (it->is_regular_file(ec)) {
+                    fs::create_directories(target.parent_path(), ec);
+                    fs::copy_file(it->path(), target, fs::copy_options::overwrite_existing, ec);
+                    ec.clear();
+                }
+            }
+        }
+
+        bool is_static_lib_file(const fs::path &p)
+        {
+            std::string ext = p.extension().string();
+            return (ext == ".lib" || ext == ".a") && !platform::is_import_library(p);
+        }
+
+        bool has_static_libs(const fs::path &prefix)
+        {
+            for (const char *dir : {"lib", "lib64"}) {
+                if (!fs::is_directory(prefix / dir))
+                    continue;
+                for (const auto &entry : fs::recursive_directory_iterator(prefix / dir))
+                    if (entry.is_regular_file() && is_static_lib_file(entry.path()))
+                        return true;
+            }
+            return false;
+        }
+
+        std::vector<fs::path> collect_c_sources(const fs::path &root)
+        {
+            fs::path base = root;
+            auto scan = [](const fs::path &dir) {
+                std::vector<fs::path> found;
+                if (!fs::is_directory(dir))
+                    return found;
+                for (fs::recursive_directory_iterator it(dir), end; it != end; ++it) {
+                    if (it->is_directory()) {
+                        if (is_ignored_dir(it->path().filename().string()))
+                            it.disable_recursion_pending();
+                        continue;
+                    }
+                    if (!it->is_regular_file() || it->path().extension() != ".c")
+                        continue;
+                    std::string text = read_file(it->path());
+                    if (text.find(" main(") != std::string::npos ||
+                        text.find("\nmain(") != std::string::npos ||
+                        text.find("\tmain(") != std::string::npos)
+                        continue;
+                    found.push_back(it->path());
+                }
+                std::sort(found.begin(), found.end());
+                return found;
+            };
+            std::vector<fs::path> out = scan(base / "src");
+            if (!out.empty())
+                return out;
+            out = scan(base / "lib");
+            if (!out.empty())
+                return out;
+            return scan(base);
         }
 
         fs::path build_root(const fs::path &source, const std::string &name)
         {
             if (fs::exists(source / "CMakeLists.txt"))
                 return "";
-            for (const fs::path &dir : {fs::path("build") / "cmake", fs::path(name)})
+            for (const fs::path &dir :
+                 {fs::path("build") / "cmake", fs::path(name), fs::path("cmake"), fs::path("build"),
+                  fs::path("lib"), fs::path("src")})
                 if (fs::exists(source / dir / "CMakeLists.txt"))
+                    return dir;
+            if (fs::exists(source / "meson.build"))
+                return "";
+            for (const fs::path &dir : {fs::path("build") / "meson", fs::path(name)})
+                if (fs::exists(source / dir / "meson.build"))
                     return dir;
             return "";
         }
@@ -50,15 +180,20 @@ namespace crow {
                 return dep.build_system;
             if (fs::exists(src / "CMakeLists.txt"))
                 return "cmake";
+            if (fs::exists(src / "meson.build"))
+                return "meson";
             if (fs::exists(src / "configure") || fs::exists(src / "configure.ac"))
                 return "autotools";
-            if (fs::exists(src / "Makefile"))
+            if (fs::exists(src / "Makefile") || fs::exists(src / "GNUmakefile") ||
+                fs::exists(src / "makefile"))
                 return "make";
+            if (!collect_c_sources(src).empty())
+                return "sources";
             for (const auto &entry : fs::recursive_directory_iterator(src))
                 if (is_header(entry.path()))
                     return "none";
             throw Error("dependency '" + dep.name +
-                        "': no CMakeLists.txt, configure, Makefile or headers found");
+                        "': no CMakeLists.txt, meson.build, configure, Makefile or headers found");
         }
 
         class Steps {
@@ -117,7 +252,6 @@ namespace crow {
                 {
                     report_.phase(next);
                 }
-
                 void configured()
                 {
                     report_.configured();
@@ -160,29 +294,120 @@ namespace crow {
                 std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
         };
 
+        void write_meta(const fs::path &prefix, const CMakeFileApi &api)
+        {
+            if (api.defines.empty() && api.system_libs.empty() && api.lib_order.empty())
+                return;
+            std::string text;
+            for (const auto &d : api.defines)
+                text += "D:" + d + "\n";
+            for (const auto &s : api.system_libs)
+                text += "S:" + s + "\n";
+            for (const auto &l : api.lib_order)
+                text += "L:" + l + "\n";
+            write_file(prefix / ".crow-meta", text);
+        }
+
+        void build_sources(const Dependency &dep, const fs::path &work, const fs::path &prefix,
+                           const std::vector<fs::path> &earlier, const std::string &cc,
+                           bool release, Steps &steps)
+        {
+            std::vector<fs::path> srcs = collect_c_sources(work);
+            if (srcs.empty())
+                throw Error("dependency '" + dep.name + "': no compilable .c files found");
+
+            auto escape = [](const std::string &text) {
+                std::string out;
+                for (char c : text) {
+                    if (c == '$' || c == ':' || c == ' ')
+                        out += '$';
+                    out += c;
+                }
+                return out;
+            };
+            auto dollars = [](const std::string &text) {
+                std::string out;
+                for (char c : text) {
+                    if (c == '$')
+                        out += '$';
+                    out += c;
+                }
+                return out;
+            };
+
+            fs::path build = work / "crow-build";
+            fs::create_directories(build);
+            fs::create_directories(prefix / "lib");
+
+            std::string cflags = release ? "-O2" : "-g -O0";
+            for (const auto &dir : {work, work / "include", work / "src", work / "lib"})
+                if (fs::is_directory(dir))
+                    cflags +=
+                        " " +
+                        dollars(platform::command_line({{"-I" + dir.generic_string()}, {}, {}}));
+            for (const auto &p : earlier)
+                cflags += " " + dollars(platform::command_line(
+                                    {{"-I" + (p / "include").generic_string()}, {}, {}}));
+            for (const auto &arg : dep.configure_args)
+                cflags += " " + dollars(platform::command_line({{arg}, {}, {}}));
+
+            std::string ninja = "cc = " + dollars(platform::command_line({{cc}, {}, {}})) + "\n";
+            ninja += "ar = " + platform::archiver() + "\n";
+            ninja += "cflags = " + cflags + "\n\n";
+            ninja += "rule cc\n  command = $cc $cflags -c $in -o $out\n"
+                     "  description = Compiling $in\n";
+            ninja += "rule archive\n  command = $ar rcs $out $in\n"
+                     "  description = Archiving $out\n\n";
+
+            std::string objects;
+            for (size_t i = 0; i < srcs.size(); ++i) {
+                std::string obj = (build / ("obj_" + std::to_string(i) + ".obj")).generic_string();
+                ninja += "build " + escape(obj) + ": cc " + escape(srcs[i].generic_string()) + "\n";
+                objects += " " + escape(obj);
+            }
+            fs::path out_lib = prefix / "lib" / (dep.name + platform::library_suffix());
+            ninja += "build " + escape(out_lib.generic_string()) + ": archive" + objects + "\n";
+            write_file(build / "build.ninja", ninja);
+
+            steps.phase(Phase::build);
+            steps.run({{"ninja", "-f", (build / "build.ninja").generic_string()}, work, {}},
+                      "building " + dep.name);
+            steps.phase(Phase::install);
+            install_headers(work, prefix);
+        }
+
         void build_one(const Dependency &dep, const std::string &system, const fs::path &work,
                        const fs::path &prefix, const std::vector<fs::path> &earlier,
                        const std::string &cc, bool release, Steps &steps)
         {
             std::string what = "building " + dep.name;
             std::string to = prefix.generic_string();
-            std::string paths, cpp, ld;
+            std::string paths, cpp, ld, pc_paths;
             for (const auto &p : earlier) {
                 paths += (paths.empty() ? "" : ";") + p.generic_string();
                 cpp += "-I\"" + p.generic_string() + "/include\" ";
                 ld += "-L\"" + p.generic_string() + "/lib\" ";
+                pc_paths +=
+                    (pc_paths.empty() ? "" : ":") + (p / "lib" / "pkgconfig").generic_string();
             }
             auto add = [](Command &c, const std::vector<std::string> &more) {
                 c.argv.insert(c.argv.end(), more.begin(), more.end());
             };
 
+            if (system == "sources") {
+                build_sources(dep, work, prefix, earlier, cc, release, steps);
+                return;
+            }
+
             if (system == "cmake") {
-                std::string build = (work / "crow-build").generic_string();
+                fs::path build = work / "crow-build";
+                write_cmake_api_query(build);
                 std::string env_cc = platform::environment_variable("CC");
                 Command configure{
-                    {"cmake", "-S", work.generic_string(), "-B", build, "-G", "Ninja",
-                     "-DCMAKE_INSTALL_PREFIX=" + to, "-DCMAKE_PREFIX_PATH=" + paths,
-                     "-DCMAKE_INSTALL_LIBDIR=lib", "-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTING=OFF",
+                    {"cmake", "-S", work.generic_string(), "-B", build.generic_string(), "-G",
+                     "Ninja", "-DCMAKE_INSTALL_PREFIX=" + to, "-DCMAKE_PREFIX_PATH=" + paths,
+                     "-DCMAKE_INSTALL_LIBDIR=lib", "-DBUILD_SHARED_LIBS=OFF",
+                     "-DBUILD_STATIC_LIBS=ON", "-DBUILD_TESTING=OFF",
                      "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
                      std::string("-DCMAKE_BUILD_TYPE=") + (release ? "Release" : "Debug")},
                     {},
@@ -193,38 +418,105 @@ namespace crow {
                 for (const auto &arg : dep.configure_args)
                     if (arg.rfind("-D", 0) == 0)
                         keep.insert(arg.substr(2, arg.find_first_of(":=") - 2));
-                std::vector<std::string> switched;
+                std::vector<std::pair<std::string, std::string>> switched;
+                std::set<std::string> switched_keys;
                 steps.phase(Phase::configure);
                 for (int round = 0;; ++round) {
                     Command attempt = configure;
-                    for (const auto &name : switched)
-                        attempt.argv.push_back("-D" + name + "=OFF");
+                    for (const auto &[name, val] : switched)
+                        attempt.argv.push_back("-D" + name + "=" + val);
                     add(attempt, dep.configure_args);
                     std::string output;
                     int code = steps.attempt(attempt, output);
-                    CMakeCache cache = read_cmake_cache(work / "crow-build" / "CMakeCache.txt");
-                    std::vector<std::string> more =
-                        code != 0 ? missing_package_switches(output, cache, keep)
-                                  : optional_switches(cache, keep);
-                    for (const auto &name : switched)
-                        more.erase(std::remove(more.begin(), more.end(), name), more.end());
+                    CMakeCache cache = read_cmake_cache(build / "CMakeCache.txt");
+                    std::vector<std::pair<std::string, std::string>> more;
+                    if (code != 0) {
+                        for (const auto &name : missing_package_switches(output, cache, keep))
+                            if (!switched_keys.count(name))
+                                more.emplace_back(name, "OFF");
+                    } else {
+                        for (const auto &name : optional_switches(cache, keep))
+                            if (!switched_keys.count(name))
+                                more.emplace_back(name, "OFF");
+                        for (const auto &kv : static_switches(cache, keep))
+                            if (!switched_keys.count(kv.first))
+                                more.push_back(kv);
+                    }
                     if (more.empty() || round >= 8) {
                         if (code != 0)
                             steps.fail(attempt, what + " (configure)");
                         break;
                     }
-                    switched.insert(switched.end(), more.begin(), more.end());
+                    for (const auto &kv : more) {
+                        switched.push_back(kv);
+                        switched_keys.insert(kv.first);
+                    }
                 }
                 steps.configured();
                 steps.phase(Phase::build);
-                Command compile{{"cmake", "--build", build}, {}, {}};
+                Command compile{{"cmake", "--build", build.generic_string()}, {}, {}};
                 if (!dep.build_args.empty()) {
                     compile.argv.push_back("--");
                     add(compile, dep.build_args);
                 }
                 steps.run(compile, what);
                 steps.phase(Phase::install);
-                steps.run({{"cmake", "--install", build}, {}, {}}, what + " (install)");
+                Command install_cmd{{"cmake", "--install", build.generic_string()}, {}, {}};
+                std::string install_out;
+                int install_code = steps.attempt(install_cmd, install_out);
+                CMakeFileApi api = read_cmake_file_api(build);
+                if (install_code != 0 || !has_static_libs(prefix)) {
+                    fs::create_directories(prefix / "lib");
+                    bool copied = false;
+                    for (const auto &art : api.artifacts) {
+                        if (fs::exists(art) && is_static_lib_file(art)) {
+                            fs::copy_file(art, prefix / "lib" / art.filename(),
+                                          fs::copy_options::overwrite_existing);
+                            copied = true;
+                        }
+                    }
+                    if (!fs::is_directory(prefix / "include"))
+                        install_headers(work, prefix);
+                    if (install_code != 0 && !copied && !has_static_libs(prefix))
+                        steps.fail(install_cmd, what + " (install)");
+                }
+                write_meta(prefix, api);
+                return;
+            }
+
+            if (system == "meson") {
+                fs::path build = work / "crow-build";
+                Command setup{{"meson", "setup", build.generic_string(), work.generic_string(),
+                               "--prefix=" + to, "--default-library=static",
+                               std::string("--buildtype=") + (release ? "release" : "debug"),
+                               "-Dlibdir=lib"},
+                              {},
+                              {}};
+                if (!pc_paths.empty())
+                    setup.argv.push_back("--pkg-config-path=" + pc_paths);
+                add(setup, dep.configure_args);
+                steps.phase(Phase::configure);
+                steps.run(setup, what + " (configure)");
+                std::set<std::string> keep;
+                for (const auto &arg : dep.configure_args)
+                    if (arg.rfind("-D", 0) == 0)
+                        keep.insert(arg.substr(2, arg.find('=') - 2));
+                std::string introspect = capture(
+                    {{"meson", "introspect", "--buildoptions", build.generic_string()}, {}, {}});
+                std::vector<std::string> disable = meson_disable_args(introspect, keep);
+                if (!disable.empty()) {
+                    Command cfg{{"meson", "configure", build.generic_string()}, {}, {}};
+                    add(cfg, disable);
+                    steps.run(cfg, what + " (configure)");
+                }
+                steps.configured();
+                steps.phase(Phase::build);
+                Command compile{{"meson", "compile", "-C", build.generic_string()}, {}, {}};
+                add(compile, dep.build_args);
+                steps.run(compile, what);
+                steps.phase(Phase::install);
+                steps.run({{"meson", "install", "-C", build.generic_string()}, {}, {}},
+                          what + " (install)");
                 return;
             }
 
@@ -232,10 +524,20 @@ namespace crow {
                 throw Error(what + " failed: Make and Autotools cannot build under a path "
                                    "containing '$'; move the project");
 
+            unsigned int jobs = std::thread::hardware_concurrency();
+            if (jobs == 0)
+                jobs = 4;
+
             std::map<std::string, std::string> env = platform::unix_environment();
             env["CPPFLAGS"] = cpp;
             env["LDFLAGS"] = ld;
-            std::vector<std::string> tools = {"CC=" + cc, "AR=" + platform::archiver(),
+            env["CFLAGS"] = release ? "-O2" : "-g -O0";
+            env["CXXFLAGS"] = release ? "-O2" : "-g -O0";
+            if (!pc_paths.empty())
+                env["PKG_CONFIG_PATH"] = pc_paths;
+            std::string cxx = cc == "clang" ? "clang++" : cc;
+            std::vector<std::string> tools = {"CC=" + cc, "CXX=" + cxx,
+                                              "AR=" + platform::archiver(),
                                               "RANLIB=" + platform::ranlib()};
 
             if (system == "autotools") {
@@ -254,40 +556,132 @@ namespace crow {
                 steps.phase(Phase::build);
             }
 
-            Command make{{platform::unix_tool("make")}, work, env};
+            Command make{{platform::unix_tool("make"), "-j" + std::to_string(jobs)}, work, env};
             if (system == "make") {
                 add(make, tools);
                 add(make, dep.configure_args);
             }
             Command install = make;
             add(make, dep.build_args);
-            steps.run(make, what);
+            std::string make_out;
+            if (steps.attempt(make, make_out) != 0) {
+                if (system == "make" && dep.build_system.empty() &&
+                    !collect_c_sources(work).empty()) {
+                    build_sources(dep, work, prefix, earlier, cc, release, steps);
+                    return;
+                }
+                steps.fail(make, what);
+            }
             steps.phase(Phase::install);
-            add(install, {"install", "PREFIX=" + to});
+            add(install, {"install", "PREFIX=" + to, "prefix=" + to});
             add(install, dep.build_args);
-            steps.run(install, what + " (install; set build-args if this Makefile differs)");
+            std::string install_out;
+            int install_code = steps.attempt(install, install_out);
+            if (install_code != 0 || !has_static_libs(prefix)) {
+                bool harvested = false;
+                fs::create_directories(prefix / "lib");
+                for (const auto &entry : fs::recursive_directory_iterator(work)) {
+                    if (!entry.is_regular_file())
+                        continue;
+                    if (entry.path().generic_string().find("crow-build") != std::string::npos)
+                        continue;
+                    if (is_static_lib_file(entry.path())) {
+                        fs::copy_file(entry.path(), prefix / "lib" / entry.path().filename(),
+                                      fs::copy_options::overwrite_existing);
+                        harvested = true;
+                    }
+                }
+                if (harvested) {
+                    if (!fs::is_directory(prefix / "include"))
+                        install_headers(work, prefix);
+                    return;
+                }
+                if (install_code != 0)
+                    steps.fail(install,
+                               what + " (install; set build-args if this Makefile differs)");
+            }
         }
 
         void collect(const Dependency &dep, const fs::path &prefix, bool headers_only,
                      DepsResult &out)
         {
+            auto add_unique_str = [](std::vector<std::string> &list, const std::string &item) {
+                if (std::find(list.begin(), list.end(), item) == list.end())
+                    list.push_back(item);
+            };
+            auto add_unique_path = [](std::vector<fs::path> &list, const fs::path &item) {
+                if (std::find(list.begin(), list.end(), item) == list.end())
+                    list.push_back(item);
+            };
+
             std::vector<fs::path> includes;
-            if (dep.include_dirs.empty())
-                includes.push_back(prefix / "include");
+            if (dep.include_dirs.empty()) {
+                fs::path inc = prefix / "include";
+                add_unique_path(includes, inc);
+                if (fs::is_directory(inc / dep.name))
+                    add_unique_path(includes, inc / dep.name);
+                if (fs::is_directory(inc)) {
+                    bool has_direct_headers = false;
+                    std::vector<fs::path> subdirs;
+                    for (const auto &entry : fs::directory_iterator(inc)) {
+                        if (entry.is_regular_file() && is_header(entry.path()))
+                            has_direct_headers = true;
+                        else if (entry.is_directory() && has_headers(entry.path()))
+                            subdirs.push_back(entry.path());
+                    }
+                    if (!has_direct_headers) {
+                        std::sort(subdirs.begin(), subdirs.end());
+                        for (const auto &sub : subdirs)
+                            add_unique_path(includes, sub);
+                    }
+                }
+            }
             for (const auto &dir : dep.include_dirs)
-                includes.push_back(prefix / dir);
+                add_unique_path(includes, prefix / dir);
+
+            std::vector<std::string> meta_defines;
+            std::vector<std::string> meta_sys;
+            std::vector<std::string> meta_order;
+            if (fs::exists(prefix / ".crow-meta")) {
+                std::istringstream lines(read_file(prefix / ".crow-meta"));
+                for (std::string line; std::getline(lines, line);) {
+                    if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+                    if (line.rfind("D:", 0) == 0)
+                        meta_defines.push_back(line.substr(2));
+                    else if (line.rfind("S:", 0) == 0)
+                        meta_sys.push_back(line.substr(2));
+                    else if (line.rfind("L:", 0) == 0)
+                        meta_order.push_back(line.substr(2));
+                }
+            }
 
             std::vector<fs::path> found;
             std::vector<std::string> system;
             if (dep.libs.empty() && !headers_only) {
-                for (const char *dir : {"lib", "lib64"})
-                    if (fs::is_directory(prefix / dir))
-                        for (const auto &entry : fs::directory_iterator(prefix / dir))
-                            if ((entry.path().extension() == ".lib" ||
-                                 entry.path().extension() == ".a") &&
-                                !platform::is_import_library(entry.path()))
-                                found.push_back(entry.path());
-                std::sort(found.begin(), found.end());
+                for (const char *dir : {"lib", "lib64"}) {
+                    if (!fs::is_directory(prefix / dir))
+                        continue;
+                    for (fs::recursive_directory_iterator it(prefix / dir), end; it != end; ++it) {
+                        if (it->is_directory()) {
+                            std::string name = it->path().filename().string();
+                            if (name == "pkgconfig" || name == "cmake")
+                                it.disable_recursion_pending();
+                            continue;
+                        }
+                        if (it->is_regular_file() && is_static_lib_file(it->path()))
+                            found.push_back(it->path());
+                    }
+                }
+                std::sort(found.begin(), found.end(), [&](const fs::path &a, const fs::path &b) {
+                    auto ia =
+                        std::find(meta_order.begin(), meta_order.end(), a.filename().string());
+                    auto ib =
+                        std::find(meta_order.begin(), meta_order.end(), b.filename().string());
+                    if (ia != ib)
+                        return ia < ib;
+                    return a < b;
+                });
                 if (found.empty())
                     throw Error("dependency '" + dep.name +
                                 "': no static libraries installed (DLL import libraries are "
@@ -309,11 +703,19 @@ namespace crow {
 
             PkgConfig pc = read_pkgconfig(prefix);
             if (dep.include_dirs.empty())
-                includes.insert(includes.end(), pc.include_dirs.begin(), pc.include_dirs.end());
+                for (const auto &dir : pc.include_dirs)
+                    add_unique_path(includes, dir);
             if (dep.libs.empty())
                 for (const auto &name : pc.libs)
                     if (platform::is_system_library(name))
-                        system.push_back("-l" + name);
+                        add_unique_str(system, "-l" + name);
+            for (const auto &name : meta_sys)
+                add_unique_str(system, "-l" + name);
+
+            for (const auto &def : pc.defines)
+                add_unique_str(out.defines, def);
+            for (const auto &def : meta_defines)
+                add_unique_str(out.defines, def);
 
             out.include_dirs.insert(out.include_dirs.end(), includes.begin(), includes.end());
             out.libraries.insert(out.libraries.begin(), found.begin(), found.end());
@@ -336,7 +738,7 @@ namespace crow {
         std::string cc = env_cc.empty() ? platform::default_compiler() : env_cc;
         fs::path deps = fs::absolute(root) / "target" / (release ? "release" : "debug") / "deps";
         std::vector<fs::path> earlier;
-        std::string chain = cc + " toolchain 2";
+        std::string chain = cc + " toolchain 3";
         int index = 0;
 
         for (const auto &dep : manifest.deps) {
@@ -371,15 +773,15 @@ namespace crow {
                         !dep.tag.empty()
                             ? dep.tag
                             : (dep.rev.empty() ? lock[dep.name].resolved : dep.rev).substr(0, 10);
-                    std::cout << paint("[" + std::to_string(index) + "/" +
-                                           std::to_string(manifest.deps.size()) + "] " + dep.name +
-                                           " " + version + "  done   (" +
-                                           timed.substr(timed.find("in ")),
-                                       platform::is_terminal() &&
-                                           platform::environment_variable("NO_COLOR").empty())
-                              << std::endl;
+                    bool color = platform::is_terminal() &&
+                                 platform::environment_variable("NO_COLOR").empty();
+                    TaskView view(std::cout, "", false, color, platform::terminal_width());
+                    view.collapse("[" + std::to_string(index) + "/" +
+                                      std::to_string(manifest.deps.size()) + "] " + dep.name + " " +
+                                      version,
+                                  "(" + timed.substr(timed.find("in ")));
                 } else {
-                    fs::copy(source, work, fs::copy_options::recursive);
+                    copy_source_tree(source, work);
                     Steps steps("[build " + std::to_string(index) + "/" +
                                     std::to_string(manifest.deps.size()) + "] " + dep.name + " (" +
                                     system + ")",

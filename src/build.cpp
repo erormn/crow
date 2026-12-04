@@ -67,6 +67,8 @@ namespace crow {
             "cflags = -std=" + m.c_standard + (release ? " -O2" : " -g -O0") + " -Iinclude -Isrc";
         for (const auto &dir : deps.include_dirs)
             ninja += " " + dollars(platform::command_line({{"-I" + dir.generic_string()}, {}, {}}));
+        for (const auto &def : deps.defines)
+            ninja += " " + dollars(platform::command_line({{"-D" + def}, {}, {}}));
         std::string libs;
         for (const auto &library : deps.libraries)
             libs += " " + platform::command_line({{library.generic_string()}, {}, {}});
@@ -76,7 +78,7 @@ namespace crow {
             libs += " -l" + name;
         ninja += "\nlibs =" + dollars(libs) + "\n\n";
         ninja += "rule cc\n  command = $cc $cflags -MMD -MF $out.d -c $in -o $out\n"
-                 "  depfile = $out.d\n  deps = gcc\n  description = Building unit $in\n";
+                 "  depfile = $out.d\n  deps = gcc\n  description = Compiling $in\n";
         ninja +=
             "rule link\n  command = $cc $cflags $in $libs -o $out\n  description = Linking $out\n";
         ninja += "rule archive\n  command = $ar rcs $out $in\n  description = Archiving $out\n\n";
@@ -123,7 +125,7 @@ namespace crow {
         });
         report.flush();
 
-        std::string counts = "Built " + counted(report.units(), "unit") + ", " +
+        std::string counts = "Compiled " + counted(report.units(), "file") + ", " +
                              counted(report.warnings(), "warning");
         if (code == 0)
             view.summary(

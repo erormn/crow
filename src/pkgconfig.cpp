@@ -31,6 +31,7 @@ namespace crow {
         void read_file_into(const fs::path &file, PkgConfig &out)
         {
             std::map<std::string, std::string> variables;
+            variables["pcfiledir"] = file.parent_path().generic_string();
             std::istringstream lines(read_file(file));
             for (std::string line; std::getline(lines, line);) {
                 if (!line.empty() && line.back() == '\r')
@@ -53,6 +54,8 @@ namespace crow {
                         expand(word.substr(std::min<size_t>(2, word.size())), variables);
                     if (key == "Cflags" && flag == "-I" && !rest.empty())
                         add_once(out.include_dirs, fs::path(rest));
+                    if (key == "Cflags" && flag == "-D" && !rest.empty())
+                        add_once(out.defines, rest);
                     if (key != "Cflags" && flag == "-l" && rest != "m" && rest != "c" &&
                         rest != "dl" && rest != "rt" && rest != "pthread" && !rest.empty())
                         add_once(out.libs, rest);

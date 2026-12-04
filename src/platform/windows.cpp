@@ -130,8 +130,8 @@ namespace crow {
 
         std::vector<std::string> default_link_libs()
         {
-            return {"kernel32", "user32",   "gdi32", "winspool", "shell32",
-                    "ole32",    "oleaut32", "uuid",  "comdlg32", "advapi32"};
+            return {"kernel32", "user32",   "gdi32",    "winspool", "shell32", "ole32",  "oleaut32",
+                    "uuid",     "comdlg32", "advapi32", "winmm",    "ws2_32",  "dbghelp"};
         }
 
         bool is_system_library(const std::string &name)
@@ -196,7 +196,7 @@ namespace crow {
         std::map<std::string, std::string> unix_environment()
         {
             std::string bin = fs::path(unix_tool("sh")).parent_path().string();
-            return {{"PATH", environment_variable("PATH") + ";" + bin}};
+            return {{"PATH", bin + ";" + environment_variable("PATH")}};
         }
 
         void set_environment(const char *name, const std::string &value)

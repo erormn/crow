@@ -72,8 +72,9 @@ namespace crow {
             if (!d.url.empty() && d.sha256.empty())
                 fail("'url' needs 'sha256'");
             if (!d.build_system.empty() && d.build_system != "cmake" && d.build_system != "make" &&
-                d.build_system != "autotools" && d.build_system != "none")
-                fail("'build-system' must be cmake, make, autotools or none");
+                d.build_system != "autotools" && d.build_system != "meson" &&
+                d.build_system != "sources" && d.build_system != "none")
+                fail("'build-system' must be cmake, make, autotools, meson, sources or none");
             return d;
         }
 

@@ -7,6 +7,7 @@ namespace crow {
             std::vector<std::filesystem::path> include_dirs;
             std::vector<std::filesystem::path> libraries;
             std::vector<std::string> link_args;
+            std::vector<std::string> defines;
             int up_to_date = 0;
     };
 
