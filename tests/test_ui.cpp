@@ -84,3 +84,19 @@ TEST_CASE("a shorter final block leaves no blank lines behind")
     CHECK(std::count(text.begin(), text.end(), '\n') == 3);
     CHECK(text.find("\x1b[J") != std::string::npos);
 }
+
+TEST_CASE("a finished dependency collapses to one line over its block")
+{
+    std::ostringstream out;
+    TaskView view(out, "[build 1/30] zlib (cmake)", true, false, 80);
+    view.line("a");
+    view.line("b");
+    view.line("c");
+    out.str("");
+    view.collapse("[1/30] zlib v1.3.1", "(in 3.3s)");
+    std::string text = out.str();
+    CHECK(text.rfind("\x1b[4A\x1b[J", 0) == 0);
+    CHECK(text.find("[1/30] zlib v1.3.1") != std::string::npos);
+    CHECK(text.find("done   (in 3.3s)") != std::string::npos);
+    CHECK(std::count(text.begin(), text.end(), '\n') == 1);
+}

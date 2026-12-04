@@ -76,6 +76,21 @@ namespace crow {
         out_.flush();
     }
 
+    void TaskView::collapse(const std::string &label, const std::string &detail)
+    {
+        if (tty_ && drawn_)
+            out_ << "\x1b[" << drawn_ << "A\x1b[J";
+        std::string name = clean(label, width_ - 1);
+        std::string gap(name.size() < 36 ? 36 - name.size() : 1, ' ');
+        std::string state = "done   " + detail;
+        if (color_)
+            out_ << "\x1b[1m" << name << "\x1b[0m" << gap << "\x1b[32m" << state << "\x1b[0m\n";
+        else
+            out_ << name << gap << state << '\n';
+        drawn_ = 0;
+        out_.flush();
+    }
+
     void TaskView::draw(const char *status, const char *code)
     {
         if (tty_ && drawn_)

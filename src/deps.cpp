@@ -72,11 +72,15 @@ namespace crow {
                     report_.configured();
                 }
 
-                void done()
+                void done(const std::string &label)
                 {
-                    report_.finish(
-                        log_path_.lexically_proximate(fs::current_path()).generic_string());
-                    view_.finish(true);
+                    std::string timed = done_line(start_);
+                    std::string detail = "(" + timed.substr(timed.find("in "));
+                    if (report_.warnings()) {
+                        detail.pop_back();
+                        detail += ", " + counted(report_.warnings(), "warning") + ")";
+                    }
+                    view_.collapse(label, detail);
                 }
 
             private:
@@ -99,6 +103,7 @@ namespace crow {
                 std::string error_;
                 int error_lines_ = 0;
                 DepReport report_{view_};
+                std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
         };
 
         void build_one(const Dependency &dep, const std::string &system, const fs::path &work,
@@ -275,7 +280,11 @@ namespace crow {
                                 system + ")",
                             deps / (dep.name + ".log"), verbose);
                 build_one(dep, system, work, prefix, earlier, cc, release, steps);
-                steps.done();
+                std::string version = !dep.tag.empty()   ? " " + dep.tag
+                                      : !dep.rev.empty() ? " " + dep.rev.substr(0, 10)
+                                                         : "";
+                steps.done("[" + std::to_string(index) + "/" +
+                           std::to_string(manifest.deps.size()) + "] " + dep.name + version);
                 write_file(stamp, chain);
             }
             collect(dep, prefix, result);

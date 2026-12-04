@@ -13,6 +13,7 @@ namespace crow {
             void replace(const std::string &text);
             void summary(const std::vector<std::string> &lines);
             void finish(bool ok);
+            void collapse(const std::string &label, const std::string &detail);
 
         private:
             void draw(const char *status, const char *code);
