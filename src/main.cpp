@@ -27,15 +27,16 @@ namespace {
 
     int usage()
     {
-        std::cerr << crow::paint("[usage]", use_color()) << "\n"
-                  << "usage: crow init [name] [--lib]\n"
-                     "       crow add <git-url> [--name <n>] [--tag <t> | --rev <r>]\n"
-                     "       crow add --url <url> --sha256 <hash> [--name <n>]\n"
-                     "       crow remove <name>\n"
-                     "       crow build [--release] [--verbose]\n"
-                     "       crow run [--release] [-- args]\n"
-                     "       crow clean\n"
-                     "       crow update [name]\n";
+        std::cerr
+            << crow::paint("[usage]", use_color()) << "\n"
+            << "usage: crow init [name] [--lib]\n"
+               "       crow add <git-url> [--name <n>] [--tag <t> | --rev <r>] [--header-only]\n"
+               "       crow add --url <url> --sha256 <hash> [--name <n>]\n"
+               "       crow remove <name>\n"
+               "       crow build [--release] [--verbose]\n"
+               "       crow run [--release] [-- args]\n"
+               "       crow clean\n"
+               "       crow update [name]\n";
         return 2;
     }
 
@@ -75,6 +76,10 @@ namespace {
                 {"--name", &dep.name}, {"--git", &dep.git}, {"--tag", &dep.tag},
                 {"--rev", &dep.rev},   {"--url", &dep.url}, {"--sha256", &dep.sha256}};
             for (size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--header-only") {
+                    dep.build_system = "none";
+                    continue;
+                }
                 auto flag = flags.find(args[i]);
                 if (flag != flags.end() && i + 1 < args.size())
                     *flag->second = args[++i];

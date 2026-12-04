@@ -123,3 +123,27 @@ TEST_CASE("headers and timed lines are colored")
     CHECK(paint("  Recorded", true).find("\x1b[36m") != std::string::npos);
     CHECK(paint("[add] zlib", false) == "[add] zlib");
 }
+
+TEST_CASE("a library with only headers is used without a build step")
+{
+    fs::path base = root("headers");
+    platform::set_environment("CROW_CACHE", (base / "cache").string());
+    app(base / "app", repo(base / "lib", "README", "x"), "v1");
+    write_file(base / "app" / "src" / "main.c",
+               "#include <one.h>\nint one_value(void) { return 5; }\n"
+               "int main(void) { return one_value(); }\n");
+    CHECK(failure(base / "app") == "");
+    fs::path exe = base / "app" / "target" / "debug" / "app.exe";
+    CHECK(run({{exe.string()}, {}, {}}, fs::path()) == 5);
+}
+
+TEST_CASE("header-only can be forced when the library also has a build file")
+{
+    fs::path base = root("forced");
+    platform::set_environment("CROW_CACHE", (base / "cache").string());
+    app(base / "app", repo(base / "lib", "Makefile", "all:\n\tfalse\n"), "v1");
+    write_file(base / "app" / "crow.toml",
+               read_file(base / "app" / "crow.toml") + "build-system = \"none\"\n");
+    write_file(base / "app" / "src" / "main.c", "#include <one.h>\nint main(void) { return 0; }\n");
+    CHECK(failure(base / "app") == "");
+}

@@ -13,6 +13,24 @@ namespace crow {
 
     namespace {
 
+        bool is_header(const fs::path &file)
+        {
+            std::string kind = file.extension().string();
+            return kind == ".h" || kind == ".hpp" || kind == ".inl";
+        }
+
+        void install_headers(const fs::path &source, const fs::path &prefix)
+        {
+            fs::path from = fs::is_directory(source / "include") ? source / "include" : source;
+            for (const auto &entry : fs::recursive_directory_iterator(from)) {
+                if (!entry.is_regular_file() || !is_header(entry.path()))
+                    continue;
+                fs::path to = prefix / "include" / entry.path().lexically_relative(from);
+                fs::create_directories(to.parent_path());
+                fs::copy_file(entry.path(), to);
+            }
+        }
+
         std::string detect(const fs::path &src, const Dependency &dep)
         {
             if (!dep.build_system.empty())
@@ -23,8 +41,11 @@ namespace crow {
                 return "autotools";
             if (fs::exists(src / "Makefile"))
                 return "make";
+            for (const auto &entry : fs::recursive_directory_iterator(src))
+                if (is_header(entry.path()))
+                    return "none";
             throw Error("dependency '" + dep.name +
-                        "': no CMakeLists.txt, configure or Makefile found");
+                        "': no CMakeLists.txt, configure, Makefile or headers found");
         }
 
         class Steps {
@@ -189,7 +210,8 @@ namespace crow {
             steps.run(install, what + " (install; set build-args if this Makefile differs)");
         }
 
-        void collect(const Dependency &dep, const fs::path &prefix, DepsResult &out)
+        void collect(const Dependency &dep, const fs::path &prefix, bool headers_only,
+                     DepsResult &out)
         {
             std::vector<fs::path> includes;
             if (dep.include_dirs.empty())
@@ -199,7 +221,7 @@ namespace crow {
 
             std::vector<fs::path> found;
             std::vector<std::string> system;
-            if (dep.libs.empty()) {
+            if (dep.libs.empty() && !headers_only) {
                 for (const char *dir : {"lib", "lib64"})
                     if (fs::is_directory(prefix / dir))
                         for (const auto &entry : fs::directory_iterator(prefix / dir))
@@ -274,20 +296,34 @@ namespace crow {
                 remove_tree(prefix);
                 remove_tree(work);
                 fs::create_directories(deps);
-                fs::copy(source, work, fs::copy_options::recursive);
-                Steps steps("[build " + std::to_string(index) + "/" +
-                                std::to_string(manifest.deps.size()) + "] " + dep.name + " (" +
-                                system + ")",
-                            deps / (dep.name + ".log"), verbose);
-                build_one(dep, system, work, prefix, earlier, cc, release, steps);
-                std::string version = !dep.tag.empty()   ? " " + dep.tag
-                                      : !dep.rev.empty() ? " " + dep.rev.substr(0, 10)
-                                                         : "";
-                steps.done("[" + std::to_string(index) + "/" +
-                           std::to_string(manifest.deps.size()) + "] " + dep.name + version);
+                if (system == "none") {
+                    auto began = std::chrono::steady_clock::now();
+                    install_headers(source, prefix);
+                    std::string timed = done_line(began);
+                    std::string version = dep.tag.empty() ? dep.rev.substr(0, 10) : dep.tag;
+                    std::cout << paint("[" + std::to_string(index) + "/" +
+                                           std::to_string(manifest.deps.size()) + "] " + dep.name +
+                                           " " + version + "  done   (" +
+                                           timed.substr(timed.find("in ")),
+                                       platform::is_terminal() &&
+                                           platform::environment_variable("NO_COLOR").empty())
+                              << std::endl;
+                } else {
+                    fs::copy(source, work, fs::copy_options::recursive);
+                    Steps steps("[build " + std::to_string(index) + "/" +
+                                    std::to_string(manifest.deps.size()) + "] " + dep.name + " (" +
+                                    system + ")",
+                                deps / (dep.name + ".log"), verbose);
+                    build_one(dep, system, work, prefix, earlier, cc, release, steps);
+                    std::string version = !dep.tag.empty()   ? " " + dep.tag
+                                          : !dep.rev.empty() ? " " + dep.rev.substr(0, 10)
+                                                             : "";
+                    steps.done("[" + std::to_string(index) + "/" +
+                               std::to_string(manifest.deps.size()) + "] " + dep.name + version);
+                }
                 write_file(stamp, chain);
             }
-            collect(dep, prefix, result);
+            collect(dep, prefix, system == "none", result);
             earlier.push_back(prefix);
         }
 

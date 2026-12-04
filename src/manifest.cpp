@@ -72,8 +72,8 @@ namespace crow {
             if (!d.url.empty() && d.sha256.empty())
                 fail("'url' needs 'sha256'");
             if (!d.build_system.empty() && d.build_system != "cmake" && d.build_system != "make" &&
-                d.build_system != "autotools")
-                fail("'build-system' must be cmake, make or autotools");
+                d.build_system != "autotools" && d.build_system != "none")
+                fail("'build-system' must be cmake, make, autotools or none");
             return d;
         }
 
@@ -135,6 +135,7 @@ namespace crow {
         field("rev", dep.rev);
         field("url", dep.url);
         field("sha256", dep.sha256);
+        field("build-system", dep.build_system);
 
         toml::table check = parse(block, file);
         const toml::table *t = check["dependencies"][dep.name].as_table();
