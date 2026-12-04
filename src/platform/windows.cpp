@@ -128,7 +128,7 @@ namespace crow {
 
         void set_environment(const char *name, const std::string &value)
         {
-            SetEnvironmentVariableA(name, value.c_str());
+            SetEnvironmentVariableA(name, value.empty() ? nullptr : value.c_str());
         }
 
         fs::path cache_dir()

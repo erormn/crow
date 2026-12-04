@@ -1,5 +1,6 @@
 #include "deps.hpp"
 #include "fetch.hpp"
+#include "pkgconfig.hpp"
 #include "platform/platform.hpp"
 #include "process.hpp"
 #include "report.hpp"
@@ -29,6 +30,16 @@ namespace crow {
                 fs::create_directories(to.parent_path());
                 fs::copy_file(entry.path(), to);
             }
+        }
+
+        fs::path build_root(const fs::path &source, const std::string &name)
+        {
+            if (fs::exists(source / "CMakeLists.txt"))
+                return "";
+            for (const fs::path &dir : {fs::path("build") / "cmake", fs::path(name)})
+                if (fs::exists(source / dir / "CMakeLists.txt"))
+                    return dir;
+            return "";
         }
 
         std::string detect(const fs::path &src, const Dependency &dep)
@@ -83,6 +94,12 @@ namespace crow {
                                 "\n  Log: " + log_path_.string());
                 }
 
+                bool said(const std::string &text) const
+                {
+                    return error_.find(text) != std::string::npos ||
+                           seen_.find(text) != std::string::npos;
+                }
+
                 void phase(Phase next)
                 {
                     report_.phase(next);
@@ -113,6 +130,8 @@ namespace crow {
                         error_ += line + "\n";
                         ++error_lines_;
                     }
+                    if (line.find("No rule to make target") != std::string::npos)
+                        seen_ += line;
                     report_.take(line);
                 }
 
@@ -122,6 +141,7 @@ namespace crow {
                 bool tty_;
                 TaskView view_;
                 std::string error_;
+                std::string seen_;
                 int error_lines_ = 0;
                 DepReport report_{view_};
                 std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
@@ -149,7 +169,8 @@ namespace crow {
                     {"cmake", "-S", work.generic_string(), "-B", build, "-G", "Ninja",
                      "-DCMAKE_C_COMPILER=" + cc, "-DCMAKE_INSTALL_PREFIX=" + to,
                      "-DCMAKE_PREFIX_PATH=" + paths, "-DCMAKE_INSTALL_LIBDIR=lib",
-                     "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
+                     "-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTING=OFF",
+                     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
                      "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
                      std::string("-DCMAKE_BUILD_TYPE=") + (release ? "Release" : "Debug")},
                     {},
@@ -249,6 +270,15 @@ namespace crow {
                     system.push_back("-l" + name);
             }
 
+            PkgConfig pc = read_pkgconfig(prefix);
+            if (dep.include_dirs.empty())
+                includes.insert(includes.end(), pc.include_dirs.begin(), pc.include_dirs.end());
+            if (dep.libs.empty())
+                for (const auto &name : pc.libs)
+                    if (!fs::exists(prefix / "lib" / (name + ".lib")) &&
+                        !fs::exists(prefix / "lib" / ("lib" + name + ".a")))
+                        system.push_back("-l" + name);
+
             out.include_dirs.insert(out.include_dirs.end(), includes.begin(), includes.end());
             out.libraries.insert(out.libraries.begin(), found.begin(), found.end());
             out.link_args.insert(out.link_args.begin(), system.begin(), system.end());
@@ -277,7 +307,8 @@ namespace crow {
             ++index;
             fs::path source = fetch(dep, lock);
             save_lock(root / "crow.lock", lock);
-            std::string system = detect(source, dep);
+            fs::path inside = build_root(source, dep.name);
+            std::string system = detect(source / inside, dep);
 
             chain += "\n" + dep.name + " " + lock[dep.name].resolved + " " + system;
             for (const auto *list : {&dep.configure_args, &dep.build_args}) {
@@ -317,7 +348,18 @@ namespace crow {
                                     std::to_string(manifest.deps.size()) + "] " + dep.name + " (" +
                                     system + ")",
                                 deps / (dep.name + ".log"), verbose);
-                    build_one(dep, system, work, prefix, earlier, cc, release, steps);
+                    try {
+                        build_one(dep, system, work / inside, prefix, earlier, cc, release, steps);
+                    } catch (const Error &) {
+                        if (system != "make" || !dep.build_system.empty() ||
+                            !steps.said("No rule to make target 'install'"))
+                            throw;
+                        remove_tree(prefix);
+                        install_headers(source, prefix);
+                        if (!fs::exists(prefix / "include"))
+                            throw;
+                        write_file(prefix / ".headers-only", "");
+                    }
                     std::string version = !dep.tag.empty() ? " " + dep.tag
                                           : !dep.rev.empty()
                                               ? " " + dep.rev.substr(0, 10)
@@ -327,7 +369,7 @@ namespace crow {
                 }
                 write_file(stamp, chain);
             }
-            collect(dep, prefix, system == "none", result);
+            collect(dep, prefix, system == "none" || fs::exists(prefix / ".headers-only"), result);
             earlier.push_back(prefix);
         }
 

@@ -104,6 +104,10 @@ namespace crow {
                 resolved.erase(resolved.find_last_not_of(" \r\n") + 1);
                 run_checked({{"git", "checkout", "--quiet", "--detach", resolved}, partial, {}},
                             log, what);
+                run_checked({{"git", "submodule", "update", "--init", "--recursive", "--quiet"},
+                             partial,
+                             {}},
+                            log, what);
                 remove_tree(partial / ".git");
             } else {
                 run_checked({{"curl", "-fsSL", "-o", archive.string(), source}, {}, {}}, log, what);
