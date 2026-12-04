@@ -32,7 +32,7 @@ namespace crow {
             return out;
         }
 
-    } // namespace
+    }
 
     TaskView::TaskView(std::ostream &out, std::string title, bool tty, bool color, int width)
         : out_(out), title_(std::move(title)), tty_(tty), color_(color), width_(std::max(width, 20))
@@ -86,4 +86,4 @@ namespace crow {
         out_.flush();
     }
 
-} // namespace crow
+}

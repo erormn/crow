@@ -64,7 +64,7 @@ namespace crow {
             return out;
         }
 
-    } // namespace
+    }
 
     namespace platform {
 
@@ -127,5 +127,5 @@ namespace crow {
             return (int)code;
         }
 
-    } // namespace platform
-} // namespace crow
+    }
+}

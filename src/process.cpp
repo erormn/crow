@@ -36,4 +36,4 @@ namespace crow {
         throw Error(message);
     }
 
-} // namespace crow
+}

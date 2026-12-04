@@ -17,4 +17,4 @@ namespace crow {
     int run(const Command &, const fs::path &log);
     std::string capture(const Command &);
     void run_checked(const Command &, const fs::path &log, const std::string &what);
-} // namespace crow
+}

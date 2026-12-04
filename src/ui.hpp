@@ -23,4 +23,4 @@ namespace crow {
             std::deque<std::string> tail_;
     };
 
-} // namespace crow
+}
