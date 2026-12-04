@@ -33,6 +33,23 @@ namespace crow {
             return out;
         }
 
+        std::string yellow_gradient(const std::string &text, size_t phase)
+        {
+            static const int palette[7][3] = {
+                {170, 120, 20},  {205, 155, 30}, {235, 190, 50}, {255, 225, 85},
+                {255, 245, 150}, {255, 225, 85}, {215, 165, 35},
+            };
+            constexpr size_t n = 7;
+            std::string out;
+            for (size_t i = 0; i < text.size(); ++i) {
+                const int *c = palette[(i + n - (phase % n)) % n];
+                out += "\x1b[38;2;" + std::to_string(c[0]) + ";" + std::to_string(c[1]) + ";" +
+                       std::to_string(c[2]) + "m" + text[i];
+            }
+            out += "\x1b[0m";
+            return out;
+        }
+
     }
 
     TaskView::TaskView(std::ostream &out, std::string title, bool tty, bool color, int width)
@@ -111,11 +128,14 @@ namespace crow {
         std::string gap(column - title.size() - state.size(), ' ');
 
         out_ << erase;
-        if (color_)
-            out_ << "\x1b[1m" << title << "\x1b[0m" << gap << "\x1b[" << code << 'm' << state
-                 << "\x1b[0m\n";
-        else
+        if (color_) {
+            std::string rendered = state == "running"
+                                       ? yellow_gradient(state, frame_++)
+                                       : (std::string("\x1b[") + code + 'm' + state + "\x1b[0m");
+            out_ << "\x1b[1m" << title << "\x1b[0m" << gap << rendered << '\n';
+        } else {
             out_ << title << gap << state << '\n';
+        }
 
         size_t body = std::max<size_t>(tail_.size(), 2);
         for (size_t i = 0; i < body; ++i) {

@@ -25,6 +25,7 @@ namespace crow {
             bool color_;
             int width_;
             int drawn_ = 0;
+            size_t frame_ = 0;
             std::deque<std::string> tail_;
     };
 

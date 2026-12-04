@@ -100,3 +100,16 @@ TEST_CASE("a finished dependency collapses to one line over its block")
     CHECK(text.find("done   (in 3.3s)") != std::string::npos);
     CHECK(std::count(text.begin(), text.end(), '\n') == 1);
 }
+
+TEST_CASE("running status uses an animated yellow gradient when color is enabled")
+{
+    std::ostringstream out;
+    TaskView view(out, "t", true, true, 40);
+    std::string first = out.str();
+    CHECK(first.find("\x1b[38;2;") != std::string::npos);
+    out.str("");
+    view.line("step");
+    std::string second = out.str();
+    CHECK(second.find("\x1b[38;2;") != std::string::npos);
+    CHECK(first != second);
+}
