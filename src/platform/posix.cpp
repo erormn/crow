@@ -481,6 +481,17 @@ namespace crow {
             return 1;
         }
 
+        void replace_self(const std::filesystem::path &new_binary)
+        {
+            std::filesystem::path current = self_path();
+            std::filesystem::path staged = current;
+            staged += ".new";
+            std::filesystem::copy_file(new_binary, staged,
+                                       std::filesystem::copy_options::overwrite_existing);
+            chmod(staged.c_str(), 0755);
+            std::filesystem::rename(staged, current);
+        }
+
         void open_path(const std::filesystem::path &path)
         {
 #ifdef __APPLE__

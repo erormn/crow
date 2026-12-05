@@ -47,7 +47,8 @@ namespace crow {
             ~MultiTaskView();
             MultiTaskView(const MultiTaskView &) = delete;
             MultiTaskView &operator=(const MultiTaskView &) = delete;
-            size_t add(const std::string &title);
+            size_t add(const std::string &title, size_t order = static_cast<size_t>(-1));
+            void set_title(size_t id, const std::string &title);
             void update(size_t id, const std::string &status_line);
             void finish_task(size_t id, bool ok, const std::string &label,
                              const std::string &detail);
@@ -57,6 +58,7 @@ namespace crow {
             struct Row {
                     std::string title;
                     std::string detail;
+                    size_t order = 0;
                     bool active = true;
                     bool failed = false;
             };

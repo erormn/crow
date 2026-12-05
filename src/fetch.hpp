@@ -25,6 +25,7 @@ namespace crow {
         const std::vector<Dependency> &deps, const Lock &lock,
         std::function<void(size_t done, size_t total, const std::string &name)> on_done = {},
         size_t max_jobs = 0);
+    std::string dep_source_kind(const Dependency &dep);
     std::string name_from_url(const std::string &url);
     void pick_latest(Dependency &dep);
     void update_lock(const std::filesystem::path &root, const std::string &name);

@@ -202,3 +202,26 @@ TEST_CASE("depends-on parses and rejects unknown, self, and circular dependencie
                                     "[dependencies.b]\npath = \"b\"\ndepends-on = [\"a\"]\n")),
         Error);
 }
+
+TEST_CASE("svn and hg dependencies parse and validate fields")
+{
+    Manifest m = load_manifest(manifest_with(
+        "[dependencies.s]\nsvn = \"https://example.com/svn/repo/trunk\"\nrev = \"42\"\n"
+        "[dependencies.h]\nhg = \"https://example.com/hg/repo\"\ntag = \"v1.0\"\n"));
+    REQUIRE(m.deps.size() == 2);
+    CHECK(m.deps[0].svn == "https://example.com/svn/repo/trunk");
+    CHECK(m.deps[0].rev == "42");
+    CHECK(m.deps[1].hg == "https://example.com/hg/repo");
+    CHECK(m.deps[1].tag == "v1.0");
+
+    CHECK_THROWS_AS(load_manifest(manifest_with(
+                        "[dependencies.s]\nsvn = \"https://example.com/svn\"\ntag = \"v1\"\n")),
+                    Error);
+    CHECK_THROWS_AS(
+        load_manifest(manifest_with("[dependencies.m]\ngit = \"https://example.com/g.git\"\nsvn = "
+                                    "\"https://example.com/s\"\n")),
+        Error);
+    CHECK_THROWS_AS(load_manifest(manifest_with(
+                        "[dependencies.h]\nhg = \"https://example.com/hg\"\nsha256 = \"abcd\"\n")),
+                    Error);
+}

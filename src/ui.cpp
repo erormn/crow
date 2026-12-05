@@ -310,14 +310,25 @@ namespace crow {
         close();
     }
 
-    size_t MultiTaskView::add(const std::string &title)
+    size_t MultiTaskView::add(const std::string &title, size_t order)
     {
         std::lock_guard<std::mutex> lock(mu_);
         size_t id = rows_.size();
-        rows_.push_back({clean(title, width_ - 2), "", true, false});
+        rows_.push_back({clean(title, width_ - 2), "",
+                         order == static_cast<size_t>(-1) ? id : order, true, false});
         if (tty_)
             draw_locked();
         return id;
+    }
+
+    void MultiTaskView::set_title(size_t id, const std::string &title)
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (id >= rows_.size() || !rows_[id].active)
+            return;
+        rows_[id].title = clean(title, width_ - 2);
+        if (tty_)
+            draw_locked();
     }
 
     void MultiTaskView::update(size_t id, const std::string &status_line)
@@ -399,9 +410,17 @@ namespace crow {
                                                std::chrono::steady_clock::now() - start_)
                                                .count() /
                                            80);
-        for (const auto &r : rows_) {
-            if (!r.active)
-                continue;
+        std::vector<size_t> order;
+        for (size_t i = 0; i < rows_.size(); ++i)
+            if (rows_[i].active)
+                order.push_back(i);
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            if (rows_[a].order != rows_[b].order)
+                return rows_[a].order < rows_[b].order;
+            return a < b;
+        });
+        for (size_t idx : order) {
+            const auto &r = rows_[idx];
             std::string state = r.failed ? "failed" : "running";
             std::string title = clean(r.title, width_ - state.size() - 2);
             size_t column = std::min<size_t>(width_ - 1, std::max<size_t>(48, title.size() + 8));

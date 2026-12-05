@@ -7,6 +7,7 @@
 #include "platform/platform.hpp"
 #include "process.hpp"
 #include "report.hpp"
+#include "self_update.hpp"
 #include "ui.hpp"
 #include "util.hpp"
 #include <algorithm>
@@ -52,6 +53,8 @@ namespace {
             << crow::paint("[usage]", use_color()) << "\n"
             << "usage: crow init [name] [--lib]\n"
                "       crow add <git-url> [--name <n>] [--tag <t> | --rev <r>] [--header-only]\n"
+               "       crow add --svn <url> [--rev <r>] [--name <n>] [--header-only]\n"
+               "       crow add --hg <url> [--tag <t> | --rev <r>] [--name <n>] [--header-only]\n"
                "       crow add --url <url> --sha256 <hash> [--name <n>]\n"
                "       crow remove <name>\n"
                "       crow build [--release] [--verbose] [--bin <name>] [--features <f1,f2>]\n"
@@ -66,6 +69,7 @@ namespace {
                "       crow doc [--open]\n"
                "       crow clean\n"
                "       crow update [name]\n"
+               "       crow self-update [--force]\n"
                "       crow --version\n";
         return 2;
     }
@@ -78,6 +82,17 @@ namespace {
         const std::string &command = args[0];
         if (command == "--version" || command == "-V") {
             std::cout << "crow " << CROW_VERSION << '\n';
+            return 0;
+        }
+        if (command == "self-update") {
+            bool force = false;
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--force")
+                    force = true;
+                else
+                    return usage();
+            }
+            crow::self_update(CROW_VERSION, force);
             return 0;
         }
         if (command == "tree") {
@@ -143,8 +158,9 @@ namespace {
             crow::Dependency dep;
             std::string positional;
             std::map<std::string, std::string *> flags = {
-                {"--name", &dep.name}, {"--git", &dep.git}, {"--tag", &dep.tag},
-                {"--rev", &dep.rev},   {"--url", &dep.url}, {"--sha256", &dep.sha256}};
+                {"--name", &dep.name}, {"--git", &dep.git},      {"--svn", &dep.svn},
+                {"--hg", &dep.hg},     {"--tag", &dep.tag},      {"--rev", &dep.rev},
+                {"--url", &dep.url},   {"--sha256", &dep.sha256}};
             for (size_t i = 1; i < args.size(); ++i) {
                 if (args[i] == "--header-only") {
                     dep.build_system = "none";
@@ -166,10 +182,15 @@ namespace {
                 else
                     return usage();
             }
-            if (dep.git.empty() && dep.url.empty())
+            if (dep.git.empty() && dep.svn.empty() && dep.hg.empty() && dep.url.empty())
                 return usage();
-            if (dep.name.empty())
-                dep.name = crow::name_from_url(dep.git.empty() ? dep.url : dep.git);
+            if (dep.name.empty()) {
+                const std::string &src = !dep.git.empty()   ? dep.git
+                                         : !dep.svn.empty() ? dep.svn
+                                         : !dep.hg.empty()  ? dep.hg
+                                                            : dep.url;
+                dep.name = crow::name_from_url(src);
+            }
             if (!crow::valid_name(dep.name))
                 throw crow::Error("invalid dependency name '" + dep.name + "'");
             if (!dep.git.empty() && dep.tag.empty() && dep.rev.empty())

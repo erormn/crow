@@ -47,6 +47,7 @@ crow run
 crow test
 crow tree
 crow doc
+crow self-update
 crow --version
 ```
 
@@ -104,6 +105,7 @@ cpp-standard = "c++17"  # used when .cpp/.cc/.cxx sources are present
 [dependencies.zlib]
 git = "https://github.com/madler/zlib"
 tag = "v1.3.1"
+# or: svn = "https://..." / hg = "https://..."
 # optional overrides:
 # build-system = "cmake"        # cmake | meson | autotools | make | sources | none
 # configure-args = []

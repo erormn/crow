@@ -220,3 +220,46 @@ TEST_CASE("depends-on and automatic sequential fallback order dependent builds")
     build_project(dir2, false);
     CHECK(result(dir2, "dag_fallback") == 7);
 }
+
+TEST_CASE("dep_source_kind, is_cached, and svn revision validation work")
+{
+    Dependency g;
+    g.name = "g";
+    g.git = "https://example.com/g.git";
+    CHECK(dep_source_kind(g) == "git");
+
+    Dependency s;
+    s.name = "s";
+    s.svn = "https://example.com/svn/trunk";
+    s.rev = "r123";
+    CHECK(dep_source_kind(s) == "svn");
+
+    Dependency h;
+    h.name = "h";
+    h.hg = "https://example.com/hg/repo";
+    h.tag = "v1";
+    CHECK(dep_source_kind(h) == "hg");
+
+    Dependency u;
+    u.name = "u";
+    u.url = "https://example.com/u.tar.gz";
+    u.sha256 = "abcd";
+    CHECK(dep_source_kind(u) == "url");
+
+    Dependency p;
+    p.name = "p";
+    p.path = "local";
+    CHECK(dep_source_kind(p) == "path");
+
+    platform::set_environment("CROW_CACHE", (base() / "cache_vcs").string());
+    fs::create_directories(base() / "cache_vcs" / "s-123");
+    CHECK(is_cached(s, Lock{}));
+
+    Lock lock;
+    lock["h"] = {h.hg, "v1", "deadbeef"};
+    fs::create_directories(base() / "cache_vcs" / "h-deadbeef");
+    CHECK(is_cached(h, lock));
+
+    s.rev = "abc";
+    CHECK_THROWS_AS(fetch(s, lock), Error);
+}

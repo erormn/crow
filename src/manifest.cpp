@@ -74,6 +74,8 @@ namespace crow {
             Dependency d;
             d.name = name;
             d.git = text_of(t, "git");
+            d.svn = text_of(t, "svn");
+            d.hg = text_of(t, "hg");
             d.tag = text_of(t, "tag");
             d.rev = text_of(t, "rev");
             d.url = text_of(t, "url");
@@ -96,14 +98,19 @@ namespace crow {
                     fail("'optional' must be a boolean");
                 }
             }
-            int sources_count =
-                (!d.git.empty() ? 1 : 0) + (!d.url.empty() ? 1 : 0) + (!d.path.empty() ? 1 : 0);
+            int sources_count = (!d.git.empty() ? 1 : 0) + (!d.svn.empty() ? 1 : 0) +
+                                (!d.hg.empty() ? 1 : 0) + (!d.url.empty() ? 1 : 0) +
+                                (!d.path.empty() ? 1 : 0);
             if (sources_count != 1)
-                fail("set exactly one of 'git', 'url', or 'path'");
+                fail("set exactly one of 'git', 'svn', 'hg', 'url', or 'path'");
             if (!d.path.empty() && (!d.tag.empty() || !d.rev.empty() || !d.sha256.empty()))
                 fail("'path' cannot be combined with 'tag', 'rev', or 'sha256'");
-            if (!d.git.empty() && !d.tag.empty() && !d.rev.empty())
+            if (!d.svn.empty() && !d.tag.empty())
+                fail("'svn' does not support 'tag'; use 'rev'");
+            if ((!d.git.empty() || !d.hg.empty()) && !d.tag.empty() && !d.rev.empty())
                 fail("set only one of 'tag' or 'rev'");
+            if (d.url.empty() && !d.sha256.empty())
+                fail("'sha256' is only supported with 'url'");
             if (!d.url.empty() && d.sha256.empty())
                 fail("'url' needs 'sha256'");
             if (!d.build_system.empty() && d.build_system != "cmake" && d.build_system != "make" &&
@@ -466,6 +473,8 @@ namespace crow {
                 block += std::string(key) + " = " + quoted(value) + "\n";
         };
         field("git", dep.git);
+        field("svn", dep.svn);
+        field("hg", dep.hg);
         field("tag", dep.tag);
         field("rev", dep.rev);
         field("url", dep.url);

@@ -292,10 +292,13 @@ namespace crow {
             MultiTaskView ui(std::cout, tty, color, platform::terminal_width());
             std::mutex mu;
             std::condition_variable cv;
+            size_t completed = 0;
             auto ensure_ui = [&](size_t i) -> size_t {
                 if (items[i].ui_id == static_cast<size_t>(-1)) {
                     items[i].ui_id = ui.add("[" + std::to_string(i + 1) + "/" + std::to_string(n) +
-                                            "] " + active_deps[i]->name);
+                                                "] " + active_deps[i]->name + " (" +
+                                                dep_source_kind(*active_deps[i]) + ")",
+                                            i);
                 }
                 return items[i].ui_id;
             };
@@ -342,10 +345,11 @@ namespace crow {
                 if (fs::exists(stamp) && read_file(stamp) == stamp_text) {
                     std::lock_guard<std::mutex> lk(mu);
                     ++result.up_to_date;
+                    ++completed;
                     items[i].state = State::Done;
                     if (items[i].ui_id != static_cast<size_t>(-1)) {
                         ui.finish_task(items[i].ui_id, true,
-                                       "[" + std::to_string(i + 1) + "/" + std::to_string(n) +
+                                       "[" + std::to_string(completed) + "/" + std::to_string(n) +
                                            "] " + dep.name + dep_version(i),
                                        "(cached)");
                     }
@@ -357,6 +361,9 @@ namespace crow {
                     std::lock_guard<std::mutex> lk(mu);
                     id = ensure_ui(i);
                 }
+                ui.set_title(id, "[" + std::to_string(i + 1) + "/" + std::to_string(n) + "] " +
+                                     dep.name + " (" + dep_source_kind(dep) + ") (" +
+                                     items[i].system + ")");
 
                 fs::remove(stamp);
                 remove_tree(prefix);
@@ -416,9 +423,10 @@ namespace crow {
 
                 std::lock_guard<std::mutex> lk(mu);
                 ++result.rebuilt;
+                ++completed;
                 items[i].state = State::Done;
                 ui.finish_task(id, true,
-                               "[" + std::to_string(i + 1) + "/" + std::to_string(n) + "] " +
+                               "[" + std::to_string(completed) + "/" + std::to_string(n) + "] " +
                                    dep.name + dep_version(i),
                                detail);
             };
@@ -426,10 +434,12 @@ namespace crow {
             unsigned int cores = std::thread::hardware_concurrency();
             if (cores == 0)
                 cores = 4;
-            size_t worker_count =
+            size_t max_builds =
                 std::min<size_t>(n, std::max<size_t>(2, std::min<size_t>(4, cores)));
+            size_t worker_count = std::min<size_t>(n, std::max<size_t>(max_builds, 8));
             unsigned int per_build_jobs =
-                std::max(1u, cores / static_cast<unsigned int>(worker_count));
+                std::max(1u, cores / static_cast<unsigned int>(max_builds));
+            size_t active_builds = 0;
 
             std::vector<std::thread> workers;
             workers.reserve(worker_count);
@@ -452,7 +462,7 @@ namespace crow {
                                         do_fetch = true;
                                     }
                                 }
-                                if (pick == n) {
+                                if (pick == n && active_builds < max_builds) {
                                     for (size_t i = 0; i < n; ++i) {
                                         if (items[i].state != State::FetchDone)
                                             continue;
@@ -476,6 +486,8 @@ namespace crow {
                                     if (do_fetch) {
                                         size_t id = ensure_ui(pick);
                                         ui.update(id, "Fetching...");
+                                    } else {
+                                        ++active_builds;
                                     }
                                     break;
                                 }
@@ -510,8 +522,11 @@ namespace crow {
                         } else {
                             try {
                                 build_item(pick, parent_indices[pick], per_build_jobs);
+                                std::lock_guard<std::mutex> lk(mu);
+                                --active_builds;
                             } catch (const Error &e) {
                                 std::lock_guard<std::mutex> lk(mu);
+                                --active_builds;
                                 items[pick].error = e.what();
                                 if (pick > 0 && parent_indices[pick].size() < pick &&
                                     items[pick].system != "none" && items[pick].system != "crow") {
@@ -747,10 +762,10 @@ namespace crow {
                     prep.replace("Copying source...");
                     deps_detail::copy_source_tree(source, work);
                     prep.clear();
-                    deps_detail::Steps steps("[build " + std::to_string(index) + "/" +
-                                                 std::to_string(active_deps.size()) + "] " +
-                                                 dep.name + " (" + system + ")",
-                                             deps / (dep.name + ".log"), verbose);
+                    deps_detail::Steps steps(
+                        "[" + std::to_string(index) + "/" + std::to_string(active_deps.size()) +
+                            "] " + dep.name + " (" + dep_source_kind(dep) + ") (" + system + ")",
+                        deps / (dep.name + ".log"), verbose);
                     try {
                         deps_detail::build_one(dep, system, work / inside, prefix, earlier, cc,
                                                toolchain_file, manifest.build, release, steps);

@@ -118,6 +118,23 @@ namespace crow {
             return fs::path(buffer);
         }
 
+        void replace_self(const fs::path &new_binary)
+        {
+            fs::path current = self_path();
+            fs::path backup = current;
+            backup += ".old";
+            std::error_code ec;
+            fs::remove(backup, ec);
+            fs::rename(current, backup);
+            try {
+                fs::copy_file(new_binary, current, fs::copy_options::overwrite_existing);
+            } catch (...) {
+                std::error_code restore_ec;
+                fs::rename(backup, current, restore_ec);
+                throw;
+            }
+        }
+
         std::vector<std::string> cmake_toolchain(const std::string &cc_override)
         {
             std::vector<std::string> args = {"-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",

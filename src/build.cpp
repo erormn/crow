@@ -1120,6 +1120,10 @@ namespace crow {
                     }
                     continue;
                 }
+                if (!dep.svn.empty())
+                    out += " (svn)";
+                else if (!dep.hg.empty())
+                    out += " (hg)";
                 if (!dep.tag.empty())
                     out += " " + dep.tag;
                 else if (!dep.rev.empty())

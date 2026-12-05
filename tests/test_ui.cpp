@@ -133,3 +133,30 @@ TEST_CASE("MultiTaskView tracks and collapses multiple concurrent tasks")
     CHECK(text.find("[2/2] fmt 10.2.1") != std::string::npos);
     CHECK(text.find("done   (in 0.7s)") != std::string::npos);
 }
+
+TEST_CASE("MultiTaskView renders active rows sorted by order")
+{
+    std::ostringstream out;
+    MultiTaskView view(out, true, false, 80);
+    view.add("second", 1);
+    out.str("");
+    view.add("first", 0);
+    view.close();
+    std::string text = out.str();
+    size_t first_pos = text.find("first");
+    size_t second_pos = text.find("second");
+    REQUIRE(first_pos != std::string::npos);
+    REQUIRE(second_pos != std::string::npos);
+    CHECK(first_pos < second_pos);
+}
+
+TEST_CASE("MultiTaskView::set_title updates active row title")
+{
+    std::ostringstream out;
+    MultiTaskView view(out, true, false, 80);
+    size_t id = view.add("[1/2] zlib (git)", 0);
+    out.str("");
+    view.set_title(id, "[1/2] zlib (git) (cmake)");
+    view.close();
+    CHECK(out.str().find("[1/2] zlib (git) (cmake)") != std::string::npos);
+}

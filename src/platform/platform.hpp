@@ -22,6 +22,7 @@ namespace crow::platform {
     std::string environment_variable(const char *name);
     std::string ranlib();
     std::filesystem::path self_path();
+    void replace_self(const std::filesystem::path &new_binary);
     std::vector<std::string> cmake_toolchain(const std::string &cc_override);
     std::vector<std::string> default_link_libs();
     bool is_system_library(const std::string &name);

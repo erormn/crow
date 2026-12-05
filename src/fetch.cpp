@@ -46,11 +46,39 @@ namespace crow {
         write_file(file, out.str());
     }
 
+    std::string dep_source_kind(const Dependency &dep)
+    {
+        if (!dep.git.empty())
+            return "git";
+        if (!dep.svn.empty())
+            return "svn";
+        if (!dep.hg.empty())
+            return "hg";
+        if (!dep.url.empty())
+            return "url";
+        return "path";
+    }
+
     fs::path fetch(const Dependency &dep, Lock &lock)
     {
         bool is_git = !dep.git.empty();
-        std::string source = is_git ? dep.git : dep.url;
-        std::string ref = is_git ? (dep.tag.empty() ? dep.rev : dep.tag) : dep.sha256;
+        bool is_svn = !dep.svn.empty();
+        bool is_hg = !dep.hg.empty();
+        std::string source = is_git ? dep.git : is_svn ? dep.svn : is_hg ? dep.hg : dep.url;
+        std::string ref;
+        if (is_git || is_hg) {
+            ref = dep.tag.empty() ? dep.rev : dep.tag;
+        } else if (is_svn) {
+            ref = dep.rev;
+            if (!ref.empty() && (ref[0] == 'r' || ref[0] == 'R'))
+                ref.erase(0, 1);
+            for (unsigned char c : ref)
+                if (!std::isdigit(c))
+                    throw Error("dependency '" + dep.name + "': invalid svn revision '" + dep.rev +
+                                "'");
+        } else {
+            ref = dep.sha256;
+        }
         if (source.rfind('-', 0) == 0 || ref.rfind('-', 0) == 0)
             throw Error("dependency '" + dep.name + "': source and ref cannot start with '-'");
 
@@ -58,13 +86,15 @@ namespace crow {
         auto entry = lock.find(dep.name);
         if (entry != lock.end() && entry->second.source == source && entry->second.ref == ref)
             wanted = entry->second.resolved;
-        if (!is_git) {
+        if (!is_git && !is_svn && !is_hg) {
             wanted = dep.sha256;
             std::transform(wanted.begin(), wanted.end(), wanted.begin(),
                            [](unsigned char c) { return (char)std::tolower(c); });
+        } else if (is_svn && wanted.empty()) {
+            wanted = ref;
         }
         for (unsigned char c : wanted)
-            if (!std::isxdigit(c))
+            if (is_svn ? !std::isdigit(c) : !std::isxdigit(c))
                 throw Error("dependency '" + dep.name + "': invalid commit or hash");
 
         fs::path cache = platform::cache_dir();
@@ -90,15 +120,18 @@ namespace crow {
                     pick_latest(picked);
 
                 bool cloned = false;
+                bool checked_out = false;
                 if (!picked.tag.empty() && wanted.empty()) {
                     std::ofstream out(log, std::ios::binary | std::ios::app);
                     cloned = run_piped({{"git", "clone", "--depth", "1", "--branch", picked.tag,
-                                         "--single-branch", "--quiet", "-c", "core.autocrlf=false",
-                                         source, partial.string()},
+                                         "--single-branch", "--no-tags", "--quiet", "-c",
+                                         "core.autocrlf=false", source, partial.string()},
                                         {},
                                         {}},
                                        [&](const std::string &chunk) { out << chunk; }) == 0;
-                    if (!cloned)
+                    if (cloned)
+                        checked_out = true;
+                    else
                         remove_tree(partial);
                 } else {
                     std::string sha = !wanted.empty() ? wanted : picked.rev;
@@ -112,8 +145,9 @@ namespace crow {
                                              {},
                                              {}},
                                             sink) == 0 &&
-                                  run_piped({{"git", "-C", partial.string(), "fetch", "--depth",
-                                              "1", "--quiet", "origin", sha},
+                                  run_piped({{"git", "-C", partial.string(), "-c",
+                                              "core.autocrlf=false", "fetch", "--depth", "1",
+                                              "--no-tags", "--quiet", "origin", sha},
                                              {},
                                              {}},
                                             sink) == 0;
@@ -149,12 +183,13 @@ namespace crow {
                 for (unsigned char c : resolved)
                     if (!std::isxdigit(c))
                         throw Error(what + " failed: invalid commit hash");
-                run_checked({{"git", "checkout", "--quiet", "--detach", resolved}, partial, {}},
-                            log, what);
-                {
+                if (!checked_out)
+                    run_checked({{"git", "checkout", "--quiet", "--detach", resolved}, partial, {}},
+                                log, what);
+                if (fs::exists(partial / ".gitmodules")) {
                     std::ofstream out(log, std::ios::binary | std::ios::app);
                     if (run_piped({{"git", "submodule", "update", "--init", "--recursive",
-                                    "--depth", "1", "--quiet"},
+                                    "--depth", "1", "--jobs", "4", "--quiet"},
                                    partial,
                                    {}},
                                   [&](const std::string &chunk) { out << chunk; }) != 0)
@@ -165,6 +200,86 @@ namespace crow {
                             log, what);
                 }
                 remove_tree(partial / ".git");
+            } else if (is_svn) {
+                if (resolved.empty()) {
+                    std::string out_rev;
+                    int code = run_piped({{"svn", "info", "--show-item", "last-changed-revision",
+                                           "--non-interactive", source},
+                                          {},
+                                          {}},
+                                         [&](const std::string &chunk) { out_rev += chunk; });
+                    if (code == 127)
+                        throw Error("svn not found on PATH; install Subversion to fetch SVN "
+                                    "dependencies");
+                    if (code != 0)
+                        throw Error(what + " failed: cannot query svn revision for " + source);
+                    size_t first = out_rev.find_first_not_of(" \t\r\n");
+                    size_t last = out_rev.find_last_not_of(" \t\r\n");
+                    resolved =
+                        first == std::string::npos ? "" : out_rev.substr(first, last - first + 1);
+                    if (resolved.empty())
+                        throw Error(what + " failed: empty svn revision");
+                    for (unsigned char c : resolved)
+                        if (!std::isdigit(c))
+                            throw Error(what + " failed: invalid svn revision '" + resolved + "'");
+                }
+                std::string exp_out;
+                int exp_code = run_piped({{"svn", "export", "--force", "--non-interactive", "-r",
+                                           resolved, source, partial.string()},
+                                          {},
+                                          {}},
+                                         [&](const std::string &chunk) { exp_out += chunk; });
+                if (exp_code == 127)
+                    throw Error(
+                        "svn not found on PATH; install Subversion to fetch SVN dependencies");
+                if (exp_code != 0)
+                    throw Error(what + " failed: svn export failed for " + source + "\n" + exp_out);
+            } else if (is_hg) {
+                std::string target = !wanted.empty() ? wanted : (!ref.empty() ? ref : "tip");
+                std::string clone_out;
+                int clone_code = run_piped({{"hg", "clone", "--noupdate", "--quiet", "-r", target,
+                                             source, partial.string()},
+                                            {},
+                                            {}},
+                                           [&](const std::string &chunk) { clone_out += chunk; });
+                if (clone_code == 127)
+                    throw Error(
+                        "hg not found on PATH; install Mercurial to fetch Mercurial dependencies");
+                if (clone_code != 0) {
+                    remove_tree(partial);
+                    clone_out.clear();
+                    clone_code = run_piped(
+                        {{"hg", "clone", "--noupdate", "--quiet", source, partial.string()},
+                         {},
+                         {}},
+                        [&](const std::string &chunk) { clone_out += chunk; });
+                    if (clone_code != 0)
+                        throw Error(what + " failed: hg clone failed for " + source + "\n" +
+                                    clone_out);
+                }
+                std::string node_out;
+                int log_code = run_piped(
+                    {{"hg", "-R", partial.string(), "log", "-r", target, "--template", "{node}"},
+                     {},
+                     {}},
+                    [&](const std::string &chunk) { node_out += chunk; });
+                if (log_code != 0)
+                    throw Error(what + " failed: '" + target + "' not found in " + source);
+                size_t first = node_out.find_first_not_of(" \t\r\n");
+                size_t last = node_out.find_last_not_of(" \t\r\n");
+                resolved =
+                    first == std::string::npos ? "" : node_out.substr(first, last - first + 1);
+                if (resolved.empty())
+                    throw Error(what + " failed: empty mercurial changeset hash");
+                for (unsigned char c : resolved)
+                    if (!std::isxdigit(c))
+                        throw Error(what + " failed: invalid mercurial changeset hash");
+                run_checked(
+                    {{"hg", "-R", partial.string(), "update", "--clean", "--quiet", "-r", resolved},
+                     {},
+                     {}},
+                    log, what);
+                remove_tree(partial / ".hg");
             } else {
                 run_checked(
                     {{"curl", "-fsSL", "--proto-redir", "=https", "-o", archive.string(), source},
@@ -248,16 +363,24 @@ namespace crow {
         if (!dep.path.empty())
             return true;
         bool is_git = !dep.git.empty();
-        std::string source = is_git ? dep.git : dep.url;
-        std::string ref = is_git ? (dep.tag.empty() ? dep.rev : dep.tag) : dep.sha256;
+        bool is_svn = !dep.svn.empty();
+        bool is_hg = !dep.hg.empty();
+        std::string source = is_git ? dep.git : is_svn ? dep.svn : is_hg ? dep.hg : dep.url;
+        std::string ref = (is_git || is_hg) ? (dep.tag.empty() ? dep.rev : dep.tag)
+                          : is_svn          ? dep.rev
+                                            : dep.sha256;
+        if (is_svn && !ref.empty() && (ref[0] == 'r' || ref[0] == 'R'))
+            ref.erase(0, 1);
         std::string wanted;
         auto entry = lock.find(dep.name);
         if (entry != lock.end() && entry->second.source == source && entry->second.ref == ref)
             wanted = entry->second.resolved;
-        if (!is_git) {
+        if (!is_git && !is_svn && !is_hg) {
             wanted = dep.sha256;
             std::transform(wanted.begin(), wanted.end(), wanted.begin(),
                            [](unsigned char c) { return (char)std::tolower(c); });
+        } else if (is_svn && wanted.empty()) {
+            wanted = ref;
         }
         return !wanted.empty() && fs::exists(platform::cache_dir() / (dep.name + "-" + wanted));
     }
@@ -341,12 +464,19 @@ namespace crow {
         if (dep.git.rfind('-', 0) == 0)
             throw Error("a repository URL cannot start with '-'");
         std::istringstream refs(
-            capture({{"git", "ls-remote", "--tags", "--refs", dep.git}, {}, {}}));
+            capture({{"git", "ls-remote", dep.git, "HEAD", "refs/tags/*"}, {}, {}}));
         std::vector<int> best_dotted, best_plain;
         std::string tag_dotted, tag_plain;
+        std::string head_rev;
         std::string hash, ref;
         while (refs >> hash >> ref) {
+            if (ref == "HEAD") {
+                head_rev = hash;
+                continue;
+            }
             if (ref.rfind("refs/tags/", 0) != 0)
+                continue;
+            if (ref.size() >= 3 && ref.compare(ref.size() - 3, 3, "^{}") == 0)
                 continue;
             std::string tag = ref.substr(std::string("refs/tags/").size());
             std::string digits = tag.rfind('v', 0) == 0 ? tag.substr(1) : tag;
@@ -371,12 +501,12 @@ namespace crow {
         dep.tag = !tag_dotted.empty() ? tag_dotted : tag_plain;
         if (!dep.tag.empty())
             return;
-        std::istringstream head(capture({{"git", "ls-remote", dep.git, "HEAD"}, {}, {}}));
-        if (!(head >> dep.rev) || dep.rev.empty())
+        if (head_rev.empty())
             throw Error("no tags or commits found in " + dep.git);
-        for (unsigned char c : dep.rev)
+        for (unsigned char c : head_rev)
             if (!std::isxdigit(c))
                 throw Error("invalid commit hash from " + dep.git);
+        dep.rev = head_rev;
     }
 
     void update_lock(const fs::path &root, const std::string &name)
