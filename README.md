@@ -1,6 +1,6 @@
 # Crow
 
-A package manager and build tool for C.
+A package manager and build tool for C, with no central registry required!
 
 ## Prerequisites
 
