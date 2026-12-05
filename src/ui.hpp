@@ -33,8 +33,6 @@ namespace crow {
             bool color_;
             int width_;
             int drawn_ = 0;
-            size_t total_ = 0;
-            size_t done_count_ = 0;
             std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
             std::deque<std::string> tail_;
             std::mutex mu_;
@@ -75,10 +73,10 @@ namespace crow {
             bool color_;
             int width_;
             int drawn_ = 0;
-            size_t total_ = 0;
-            size_t done_count_ = 0;
             std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
             std::vector<Row> rows_;
+            size_t total_ = 0;
+            size_t done_count_ = 0;
             std::mutex mu_;
             std::condition_variable cv_;
             bool active_ = false;

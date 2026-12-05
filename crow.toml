@@ -1,0 +1,37 @@
+[package]
+name = "crow"
+type = "bin"
+c-standard = "c17"
+cpp-standard = "c++17"
+
+[build]
+sources = ["src/*.cpp"]
+include-dirs = ["src"]
+defines = ['CROW_VERSION="0.3.1"']
+cxxflags = ["-Wall", "-Wextra"]
+
+[target.windows]
+sources = ["src/platform/windows.cpp"]
+libs = ["shell32"]
+
+[target.linux]
+sources = ["src/platform/posix.cpp"]
+libs = ["pthread"]
+
+[target.macos]
+sources = ["src/platform/posix.cpp"]
+
+[dependencies.tomlplusplus]
+git = "https://github.com/marzer/tomlplusplus"
+rev = "30172438cee64926dc41fdd9c11fb3ba5b2ba9de"
+build-system = "none"
+
+[dependencies.nlohmann-json]
+git = "https://github.com/nlohmann/json"
+rev = "65ee68451d8eb2b5f3a30b410476ab83deb3289b"
+build-system = "none"
+
+[dependencies.ftxui]
+git = "https://github.com/ArthurSonzogni/FTXUI"
+rev = "f921fad208912747c17d129a8ef75ec7624b6eec"
+configure-args = ["-DFTXUI_BUILD_DOCS=OFF", "-DFTXUI_BUILD_EXAMPLES=OFF", "-DFTXUI_BUILD_TESTS=OFF"]

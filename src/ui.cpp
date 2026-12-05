@@ -183,17 +183,6 @@ namespace crow {
             return styled_line("  " + (animate ? animate_ellipsis(text, phase) : text), color);
         }
 
-        std::string render_done_row(const std::string &label, const std::string &detail, bool color,
-                                    int width)
-        {
-            std::string name = clean(label, width - 1);
-            std::string gap(name.size() < status_column ? status_column - name.size() : 2, ' ');
-            auto rendered = render_element(ftxui::hbox({styled_title(name, color), ftxui::text(gap),
-                                                        styled_done(detail, color)}),
-                                           width, 1);
-            return rendered.empty() ? std::string() : rendered[0] + '\n';
-        }
-
         ftxui::Element progress_footer(size_t done, size_t total,
                                        std::chrono::steady_clock::time_point start, bool color)
         {
@@ -239,6 +228,17 @@ namespace crow {
             while (lines.size() > static_cast<size_t>(height))
                 lines.pop_back();
             return lines;
+        }
+
+        std::string render_done_row(const std::string &label, const std::string &detail, bool color,
+                                    int width)
+        {
+            std::string name = clean(label, width - 1);
+            std::string gap(name.size() < status_column ? status_column - name.size() : 2, ' ');
+            auto rendered = render_element(ftxui::hbox({styled_title(name, color), ftxui::text(gap),
+                                                        styled_done(detail, color)}),
+                                           width, 1);
+            return rendered.empty() ? std::string() : rendered[0] + '\n';
         }
 
     }

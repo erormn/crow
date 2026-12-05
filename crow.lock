@@ -1,0 +1,14 @@
+[ftxui]
+ref = 'f921fad208912747c17d129a8ef75ec7624b6eec'
+resolved = 'f921fad208912747c17d129a8ef75ec7624b6eec'
+source = 'https://github.com/ArthurSonzogni/FTXUI'
+
+[nlohmann-json]
+ref = '65ee68451d8eb2b5f3a30b410476ab83deb3289b'
+resolved = '55f93686c01528224f448c19128836e7df245f72'
+source = 'https://github.com/nlohmann/json'
+
+[tomlplusplus]
+ref = '30172438cee64926dc41fdd9c11fb3ba5b2ba9de'
+resolved = '30172438cee64926dc41fdd9c11fb3ba5b2ba9de'
+source = 'https://github.com/marzer/tomlplusplus'
