@@ -145,21 +145,43 @@ namespace crow {
                 return args;
             }
             std::string wrapper = self_path().generic_u8string() + ";__cc";
-            auto find = [](const char *tool) {
+            auto find_opt = [](const char *tool) -> std::string {
                 wchar_t found[MAX_PATH];
                 std::wstring name = widen(tool);
                 if (SearchPathW(nullptr, name.c_str(), L".exe", MAX_PATH, found, nullptr) == 0)
-                    throw Error(std::string(tool) + " not found on PATH; install LLVM");
+                    return {};
                 return fs::path(found).generic_u8string();
             };
-            args.push_back("-DCMAKE_C_COMPILER=" + find("clang-cl"));
-            args.push_back("-DCMAKE_CXX_COMPILER=" + find("clang-cl"));
-            args.push_back("-DCMAKE_LINKER=" + find("lld-link"));
-            args.push_back("-DCMAKE_AR=" + find("llvm-lib"));
-            args.push_back("-DCMAKE_RC_COMPILER=" + find("llvm-rc"));
-            args.push_back("-DCMAKE_C_COMPILER_LAUNCHER=" + wrapper);
-            args.push_back("-DCMAKE_CXX_COMPILER_LAUNCHER=" + wrapper);
-            return args;
+            if (std::string clang_cl = find_opt("clang-cl"); !clang_cl.empty()) {
+                auto find = [&](const char *tool) {
+                    std::string p = find_opt(tool);
+                    if (p.empty())
+                        throw Error(std::string(tool) + " not found on PATH; install LLVM");
+                    return p;
+                };
+                args.push_back("-DCMAKE_C_COMPILER=" + clang_cl);
+                args.push_back("-DCMAKE_CXX_COMPILER=" + clang_cl);
+                args.push_back("-DCMAKE_LINKER=" + find("lld-link"));
+                args.push_back("-DCMAKE_AR=" + find("llvm-lib"));
+                args.push_back("-DCMAKE_RC_COMPILER=" + find("llvm-rc"));
+                args.push_back("-DCMAKE_C_COMPILER_LAUNCHER=" + wrapper);
+                args.push_back("-DCMAKE_CXX_COMPILER_LAUNCHER=" + wrapper);
+                return args;
+            }
+            if (std::string cl = find_opt("cl"); !cl.empty()) {
+                args.push_back("-DCMAKE_C_COMPILER=" + cl);
+                args.push_back("-DCMAKE_CXX_COMPILER=" + cl);
+                if (std::string ld = find_opt("link"); !ld.empty())
+                    args.push_back("-DCMAKE_LINKER=" + ld);
+                if (std::string ar = find_opt("lib"); !ar.empty())
+                    args.push_back("-DCMAKE_AR=" + ar);
+                if (std::string rc = find_opt("rc"); !rc.empty())
+                    args.push_back("-DCMAKE_RC_COMPILER=" + rc);
+                return args;
+            }
+            throw Error(
+                "neither clang-cl nor cl found on PATH; install LLVM or Visual Studio Build "
+                "Tools");
         }
 
         std::map<std::string, std::string> meson_environment(const std::string &cc_override)
@@ -177,14 +199,21 @@ namespace crow {
             if (std::string cc = find_opt("clang-cl"); !cc.empty()) {
                 env["CC"] = cc;
                 env["CXX"] = cc;
-            }
-            if (std::string ar = find_opt("llvm-lib"); !ar.empty())
-                env["AR"] = ar;
-            if (std::string rc = find_opt("llvm-rc"); !rc.empty())
-                env["WINDRES"] = rc;
-            if (std::string ld = find_opt("lld-link"); !ld.empty()) {
-                env["CC_LD"] = "lld-link";
-                env["CXX_LD"] = "lld-link";
+                if (std::string ar = find_opt("llvm-lib"); !ar.empty())
+                    env["AR"] = ar;
+                if (std::string rc = find_opt("llvm-rc"); !rc.empty())
+                    env["WINDRES"] = rc;
+                if (std::string ld = find_opt("lld-link"); !ld.empty()) {
+                    env["CC_LD"] = "lld-link";
+                    env["CXX_LD"] = "lld-link";
+                }
+            } else if (std::string cl = find_opt("cl"); !cl.empty()) {
+                env["CC"] = cl;
+                env["CXX"] = cl;
+                if (std::string ar = find_opt("lib"); !ar.empty())
+                    env["AR"] = ar;
+                if (std::string rc = find_opt("rc"); !rc.empty())
+                    env["WINDRES"] = rc;
             }
             return env;
         }
@@ -255,7 +284,10 @@ namespace crow {
 
         std::string linker()
         {
-            return "lld-link";
+            wchar_t found[MAX_PATH];
+            if (SearchPathW(nullptr, L"lld-link.exe", nullptr, MAX_PATH, found, nullptr) != 0)
+                return "lld-link";
+            return "link";
         }
 
         std::string nm()
@@ -421,12 +453,18 @@ namespace crow {
 
         std::string default_compiler()
         {
-            return "clang";
+            wchar_t found[MAX_PATH];
+            if (SearchPathW(nullptr, L"clang.exe", nullptr, MAX_PATH, found, nullptr) != 0)
+                return "clang";
+            return "cl";
         }
 
         std::string default_cxx_compiler()
         {
-            return "clang++";
+            wchar_t found[MAX_PATH];
+            if (SearchPathW(nullptr, L"clang++.exe", nullptr, MAX_PATH, found, nullptr) != 0)
+                return "clang++";
+            return "cl";
         }
 
         std::vector<std::string> default_cxx_flags()
@@ -436,12 +474,18 @@ namespace crow {
 
         std::string archiver()
         {
-            return "llvm-ar";
+            wchar_t found[MAX_PATH];
+            if (SearchPathW(nullptr, L"llvm-ar.exe", nullptr, MAX_PATH, found, nullptr) != 0)
+                return "llvm-ar";
+            return "lib";
         }
 
         std::string resource_compiler()
         {
-            return "llvm-rc";
+            wchar_t found[MAX_PATH];
+            if (SearchPathW(nullptr, L"llvm-rc.exe", nullptr, MAX_PATH, found, nullptr) != 0)
+                return "llvm-rc";
+            return "rc";
         }
 
         std::string exe_suffix()

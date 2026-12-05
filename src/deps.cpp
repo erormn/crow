@@ -39,6 +39,8 @@ namespace crow {
         {
             if (!dep.build_system.empty())
                 return dep.build_system;
+            if (!dep.build_command.empty())
+                return "custom";
             if (fs::exists(src / "CMakeLists.txt"))
                 return "cmake";
             if (fs::exists(src / "meson.build"))
@@ -512,7 +514,8 @@ namespace crow {
                 for (size_t p : earlier_idx)
                     text += "\n" + active_deps[p]->name + " " + items[p].resolved_id;
                 text += "\n" + dep.name + " " + items[i].resolved_id + " " + items[i].system;
-                for (const auto *list : {&dep.configure_args, &dep.build_args}) {
+                for (const auto *list :
+                     {&dep.configure_args, &dep.build_args, &dep.build_command}) {
                     text += " |";
                     for (const auto &arg : *list)
                         text += " " + arg;

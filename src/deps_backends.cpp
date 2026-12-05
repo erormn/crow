@@ -179,6 +179,57 @@ namespace crow::deps_detail {
             return;
         }
 
+        if (system == "custom") {
+            if (dep.build_command.empty())
+                throw Error("dependency '" + dep.name +
+                            "': 'build-system = \"custom\"' requires 'build-command'");
+            auto subst = [&](std::string s) {
+                for (const auto &[k, v] : std::vector<std::pair<std::string, std::string>>{
+                         {"{prefix}", to},
+                         {"{src}", work.generic_string()},
+                         {"{jobs}", std::to_string(effective_jobs)}}) {
+                    for (size_t pos = 0; (pos = s.find(k, pos)) != std::string::npos;) {
+                        s.replace(pos, k.size(), v);
+                        pos += v.size();
+                    }
+                }
+                return s;
+            };
+            std::vector<std::string> argv;
+            argv.reserve(dep.build_command.size());
+            for (const auto &arg : dep.build_command)
+                argv.push_back(subst(arg));
+            std::map<std::string, std::string> env = {
+                {"CROW_PREFIX", to},
+                {"CROW_SRC", work.generic_string()},
+                {"CROW_JOBS", std::to_string(effective_jobs)}};
+            steps.phase(Phase::build);
+            steps.run(Command{std::move(argv), work, std::move(env)}, what);
+            if (!has_static_libs(prefix)) {
+                fs::create_directories(prefix / "lib");
+                std::error_code ec;
+                for (fs::recursive_directory_iterator
+                         it(work, fs::directory_options::skip_permission_denied, ec),
+                     end;
+                     it != end; it.increment(ec)) {
+                    if (ec) {
+                        ec.clear();
+                        continue;
+                    }
+                    if (!it->is_regular_file(ec))
+                        continue;
+                    if (it->path().generic_string().find("crow-build") != std::string::npos)
+                        continue;
+                    if (is_static_lib_file(it->path()))
+                        fs::copy_file(it->path(), prefix / "lib" / it->path().filename(),
+                                      fs::copy_options::overwrite_existing);
+                }
+            }
+            if (!has_headers(prefix / "include"))
+                install_headers(work, prefix);
+            return;
+        }
+
         if (system == "cmake") {
             fs::path build = work / "crow-build";
             write_cmake_api_query(build);

@@ -9,7 +9,8 @@ namespace crow {
     struct Dependency {
             std::string name, git, svn, hg, tag, rev, url, sha256, path, build_system, preset,
                 install_component, generator, pkg_config;
-            std::vector<std::string> configure_args, build_args, libs, include_dirs, depends_on;
+            std::vector<std::string> configure_args, build_args, build_command, libs, include_dirs,
+                depends_on;
             bool optional = false, enabled = true, system = false;
     };
 

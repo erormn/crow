@@ -88,6 +88,7 @@ namespace crow {
             d.pkg_config = text_of(t, "pkg-config");
             d.configure_args = list_of(t, "configure-args");
             d.build_args = list_of(t, "build-args");
+            d.build_command = list_of(t, "build-command");
             d.libs = list_of(t, "libs");
             d.include_dirs = list_of(t, "include-dirs");
             d.depends_on = list_of(t, "depends-on");
@@ -128,9 +129,10 @@ namespace crow {
             if (!d.build_system.empty() && d.build_system != "cmake" && d.build_system != "make" &&
                 d.build_system != "autotools" && d.build_system != "meson" &&
                 d.build_system != "perl-configure" && d.build_system != "b2" &&
-                d.build_system != "sources" && d.build_system != "none")
+                d.build_system != "sources" && d.build_system != "custom" &&
+                d.build_system != "none")
                 fail("'build-system' must be cmake, make, autotools, meson, perl-configure, b2, "
-                     "sources or none");
+                     "sources, custom or none");
             return d;
         }
 

@@ -20,6 +20,9 @@ jobs:
           - os: ubuntu-latest
             target: linux-x86_64
             archive: tar.gz
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            archive: tar.gz
           - os: macos-latest
             target: macos-arm64
             archive: tar.gz
@@ -35,7 +38,7 @@ jobs:
 
       - name: Install Ninja (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang
 
       - name: Install Ninja (macOS)
         if: runner.os == 'macOS'
