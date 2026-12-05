@@ -198,6 +198,11 @@ namespace crow {
             return "ranlib";
         }
 
+        std::string linker()
+        {
+            return "";
+        }
+
         std::string resource_compiler()
         {
             return "";

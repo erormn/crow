@@ -515,4 +515,65 @@ namespace crow {
         write_file(file, out);
     }
 
+    void set_dependency_fields(const fs::path &file, const std::string &name,
+                               const std::map<std::string, std::string> &updates)
+    {
+        std::istringstream in(read_file(file));
+        std::string line, out;
+        bool inside = false, found = false;
+        std::map<std::string, bool> written;
+        const std::string header = "[dependencies." + name + "]";
+        auto flush_missing = [&]() {
+            for (const auto &[k, v] : updates) {
+                if (!v.empty() && !written[k])
+                    out += k + " = " + quoted(v) + "\n";
+            }
+        };
+        while (std::getline(in, line)) {
+            size_t start = line.find_first_not_of(" \t");
+            if (start != std::string::npos && line[start] == '[') {
+                if (inside) {
+                    flush_missing();
+                    inside = false;
+                }
+                std::string rest = line.substr(start);
+                if (rest.rfind(header, 0) == 0 &&
+                    (rest.size() == header.size() || rest[header.size()] == ' ' ||
+                     rest[header.size()] == '\t' || rest[header.size()] == '\r')) {
+                    inside = true;
+                    found = true;
+                }
+                out += line + "\n";
+                continue;
+            }
+            if (inside && start != std::string::npos && line[start] != '#') {
+                size_t eq = line.find('=', start);
+                if (eq != std::string::npos) {
+                    std::string key = line.substr(start, eq - start);
+                    while (!key.empty() && (key.back() == ' ' || key.back() == '\t'))
+                        key.pop_back();
+                    auto it = updates.find(key);
+                    if (it != updates.end()) {
+                        written[key] = true;
+                        if (!it->second.empty())
+                            out += key + " = " + quoted(it->second) + "\n";
+                        continue;
+                    }
+                }
+            }
+            out += line + "\n";
+        }
+        if (inside)
+            flush_missing();
+        if (!found)
+            throw Error("no dependency named '" + name + "'");
+
+        toml::table check = parse(out, file);
+        const toml::table *t = check["dependencies"][name].as_table();
+        if (!t)
+            throw Error("no dependency named '" + name + "'");
+        dependency(name, *t);
+        write_file(file, out);
+    }
+
 }

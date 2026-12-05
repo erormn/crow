@@ -348,6 +348,8 @@ namespace crow::deps_detail {
             if (!build_cfg.target_triple.empty())
                 configure.argv.push_back("--host=" + build_cfg.target_triple);
             add(configure, tools);
+            if (std::string linker = platform::linker(); !linker.empty())
+                configure.argv.push_back("LD=" + linker);
             add(configure, dep.configure_args);
             steps.phase(Phase::configure);
             steps.run(configure, what + " (configure)");

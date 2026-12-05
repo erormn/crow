@@ -49,5 +49,7 @@ namespace crow {
                               bool no_default_features = false, bool all_features = false);
     void add_dependency(const std::filesystem::path &file, const Dependency &dep);
     void remove_dependency(const std::filesystem::path &file, const std::string &name);
+    void set_dependency_fields(const std::filesystem::path &file, const std::string &name,
+                               const std::map<std::string, std::string> &updates);
 
 }

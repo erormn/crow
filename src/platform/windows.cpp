@@ -87,6 +87,7 @@ namespace crow {
 
         void enable_ansi()
         {
+            SetConsoleOutputCP(CP_UTF8);
             HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
             DWORD mode = 0;
             if (GetConsoleMode(out, &mode) && !(mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING))
@@ -218,6 +219,11 @@ namespace crow {
         std::string ranlib()
         {
             return "llvm-ranlib";
+        }
+
+        std::string linker()
+        {
+            return "lld-link";
         }
 
         std::string unix_tool(const std::string &name)
@@ -435,7 +441,7 @@ namespace crow {
                 throw Error("empty command");
 
             static std::mutex spawn_mu;
-            HANDLE read = nullptr, write = nullptr;
+            HANDLE read = nullptr, write = nullptr, nul = INVALID_HANDLE_VALUE;
             PROCESS_INFORMATION pi{};
             {
                 std::lock_guard<std::mutex> lock(spawn_mu);
@@ -446,8 +452,11 @@ namespace crow {
                     if (!CreatePipe(&read, &write, &sa, 0))
                         throw Error("cannot create a pipe");
                     SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
+                    nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
                     si.dwFlags = STARTF_USESTDHANDLES;
-                    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+                    si.hStdInput =
+                        nul != INVALID_HANDLE_VALUE ? nul : GetStdHandle(STD_INPUT_HANDLE);
                     si.hStdOutput = write;
                     si.hStdError = merge_stderr ? write : GetStdHandle(STD_ERROR_HANDLE);
                 }
@@ -461,6 +470,8 @@ namespace crow {
                                    cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
                 if (write)
                     CloseHandle(write);
+                if (nul != INVALID_HANDLE_VALUE)
+                    CloseHandle(nul);
                 if (!started) {
                     if (read)
                         CloseHandle(read);

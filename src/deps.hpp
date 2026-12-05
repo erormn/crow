@@ -13,6 +13,6 @@ namespace crow {
     };
 
     DepsResult build_deps(const std::filesystem::path &root, const Manifest &manifest, bool release,
-                          bool verbose);
+                          bool verbose, unsigned int jobs = 0);
 
 }

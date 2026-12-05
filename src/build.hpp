@@ -12,6 +12,7 @@ namespace crow {
             std::vector<std::string> features;
             bool no_default_features = false;
             bool all_features = false;
+            unsigned int jobs = 0;
     };
 
     std::filesystem::path build_project(const std::filesystem::path &root,

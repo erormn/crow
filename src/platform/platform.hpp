@@ -21,6 +21,7 @@ namespace crow::platform {
     int terminal_width();
     std::string environment_variable(const char *name);
     std::string ranlib();
+    std::string linker();
     std::filesystem::path self_path();
     void replace_self(const std::filesystem::path &new_binary);
     std::vector<std::string> cmake_toolchain(const std::string &cc_override);

@@ -47,6 +47,47 @@ namespace {
             dst.push_back(cur);
     }
 
+    unsigned int parse_jobs_value(const std::string &val)
+    {
+        if (val == "auto")
+            return 0;
+        if (val.empty())
+            throw crow::Error("invalid -j value: expected positive integer or 'auto'");
+        unsigned long parsed = 0;
+        for (char c : val) {
+            if (c < '0' || c > '9')
+                throw crow::Error("invalid -j value '" + val +
+                                  "': expected positive integer or 'auto'");
+            parsed = parsed * 10 + static_cast<unsigned long>(c - '0');
+            if (parsed > 1024)
+                throw crow::Error("invalid -j value '" + val + "': too large");
+        }
+        if (parsed == 0)
+            throw crow::Error("invalid -j value '0': expected positive integer or 'auto'");
+        return static_cast<unsigned int>(parsed);
+    }
+
+    bool try_parse_jobs(const std::vector<std::string> &args, size_t &i, unsigned int &jobs)
+    {
+        const std::string &a = args[i];
+        if (a == "-j" || a == "--jobs") {
+            if (i + 1 >= args.size())
+                throw crow::Error("missing value for " + a +
+                                  ": expected positive integer or 'auto'");
+            jobs = parse_jobs_value(args[++i]);
+            return true;
+        }
+        if (a.rfind("-j", 0) == 0 && a.size() > 2) {
+            jobs = parse_jobs_value(a.substr(2));
+            return true;
+        }
+        if (a.rfind("--jobs=", 0) == 0) {
+            jobs = parse_jobs_value(a.substr(7));
+            return true;
+        }
+        return false;
+    }
+
     int usage()
     {
         std::cerr
@@ -56,12 +97,16 @@ namespace {
                "       crow add --svn <url> [--rev <r>] [--name <n>] [--header-only]\n"
                "       crow add --hg <url> [--tag <t> | --rev <r>] [--name <n>] [--header-only]\n"
                "       crow add --url <url> --sha256 <hash> [--name <n>]\n"
-               "       crow remove <name>\n"
-               "       crow build [--release] [--verbose] [--bin <name>] [--features <f1,f2>]\n"
+               "       crow remove <name>...\n"
+               "       crow dep <name> [info | version <tag> | rev <hash> | build-system "
+               "<sys|auto>]\n"
+               "       crow build [--release] [--verbose] [-j <n|auto>] [--bin <name>] [--features "
+               "<f1,f2>]\n"
                "                  [--no-default-features] [--all-features]\n"
-               "       crow run [--release] [--verbose] [--bin <name>] [--features <f1,f2>]\n"
+               "       crow run [--release] [--verbose] [-j <n|auto>] [--bin <name>] [--features "
+               "<f1,f2>]\n"
                "                [--no-default-features] [--all-features] [-- args]\n"
-               "       crow test [--release] [--verbose] [--features <f1,f2>]\n"
+               "       crow test [--release] [--verbose] [-j <n|auto>] [--features <f1,f2>]\n"
                "                 [--no-default-features] [--all-features] [filter]\n"
                "       crow check [--release] [--verbose] [--features <f1,f2>]\n"
                "                  [--no-default-features] [--all-features]\n"
@@ -125,7 +170,8 @@ namespace {
                     options.all_features = true;
                 else if (args[i] == "--features" && i + 1 < args.size())
                     parse_feature_list(args[++i], options.features);
-                else
+                else if (try_parse_jobs(args, i, options.jobs)) {
+                } else
                     return usage();
             }
             crow::check_project(fs::current_path(), options);
@@ -175,9 +221,16 @@ namespace {
                     return usage();
             }
             if (!positional.empty()) {
-                if (positional.find_first_of("/\\:") != std::string::npos && dep.git.empty())
-                    dep.git = positional;
-                else if (dep.name.empty())
+                if (positional.find_first_of("/\\:") != std::string::npos && dep.git.empty() &&
+                    dep.svn.empty() && dep.hg.empty() && dep.url.empty()) {
+                    if (positional.rfind("svn://", 0) == 0 ||
+                        positional.find("/svn/") != std::string::npos)
+                        dep.svn = positional;
+                    else if (positional.find("/hg/") != std::string::npos)
+                        dep.hg = positional;
+                    else
+                        dep.git = positional;
+                } else if (dep.name.empty())
                     dep.name = positional;
                 else
                     return usage();
@@ -196,21 +249,97 @@ namespace {
             if (!dep.git.empty() && dep.tag.empty() && dep.rev.empty())
                 crow::pick_latest(dep);
             crow::add_dependency("crow.toml", dep);
-            print(std::cout, {"[add] " + dep.name,
-                              "  Added " +
-                                  (dep.tag.empty() ? dep.rev.empty() ? std::string("archive")
-                                                                     : dep.rev.substr(0, 10)
-                                                   : dep.tag) +
-                                  " to dependencies",
+            const std::string label = !dep.tag.empty()   ? dep.tag
+                                      : !dep.rev.empty() ? dep.rev.substr(0, 10)
+                                      : !dep.hg.empty()  ? std::string("hg (tip)")
+                                      : !dep.svn.empty() ? std::string("svn (HEAD)")
+                                                         : std::string("archive");
+            print(std::cout, {"[add] " + dep.name, "  Added " + label + " to dependencies",
                               "  " + crow::done_line(start)});
             return 0;
         }
 
-        if (command == "remove" && args.size() == 2) {
-            crow::remove_dependency("crow.toml", args[1]);
-            print(std::cout, {"[remove] " + args[1], "  Removed from dependencies",
-                              "  " + crow::done_line(start)});
+        if (command == "remove" && args.size() >= 2) {
+            for (size_t i = 1; i < args.size(); ++i)
+                if (!args[i].empty() && args[i][0] == '-')
+                    return usage();
+            std::string joined;
+            for (size_t i = 1; i < args.size(); ++i) {
+                crow::remove_dependency("crow.toml", args[i]);
+                if (i > 1)
+                    joined += ", ";
+                joined += args[i];
+            }
+            const size_t count = args.size() - 1;
+            const std::string detail = count == 1
+                                           ? "  Removed from dependencies"
+                                           : "  Removed " + std::to_string(count) + " dependencies";
+            print(std::cout, {"[remove] " + joined, detail, "  " + crow::done_line(start)});
             return 0;
+        }
+
+        if (command == "dep" || command == "dependency") {
+            if (args.size() < 2)
+                return usage();
+            const std::string &name = args[1];
+            if (args.size() == 2 || (args.size() == 3 && args[2] == "info")) {
+                crow::Manifest m = crow::load_manifest("crow.toml");
+                const crow::Dependency *found = nullptr;
+                for (const auto &d : m.deps) {
+                    if (d.name == name) {
+                        found = &d;
+                        break;
+                    }
+                }
+                if (!found)
+                    throw crow::Error("no dependency named '" + name + "'");
+                auto lock = fs::exists("crow.lock") ? crow::load_lock("crow.lock")
+                                                    : decltype(crow::load_lock("crow.lock")){};
+                std::string kind = !found->git.empty()   ? "git"
+                                   : !found->svn.empty() ? "svn"
+                                   : !found->hg.empty()  ? "hg"
+                                   : !found->url.empty() ? "archive"
+                                                         : "path";
+                std::string src = !found->git.empty()   ? found->git
+                                  : !found->svn.empty() ? found->svn
+                                  : !found->hg.empty()  ? found->hg
+                                  : !found->url.empty() ? found->url
+                                                        : found->path;
+                std::string ver = !found->tag.empty()   ? found->tag
+                                  : !found->rev.empty() ? found->rev
+                                                        : "unpinned";
+                std::string locked = lock.count(name) && !lock[name].resolved.empty()
+                                         ? lock[name].resolved.substr(0, 12)
+                                         : "none";
+                std::string sys = found->build_system.empty() ? "auto" : found->build_system;
+                bool built = fs::exists(fs::path("target/debug/deps") / (name + ".stamp")) ||
+                             fs::exists(fs::path("target/release/deps") / (name + ".stamp"));
+                print(std::cout, {"[dep] " + name, "  Source:       " + src + " (" + kind + ")",
+                                  "  Version:      " + ver + " (locked: " + locked + ")",
+                                  "  Build system: " + sys,
+                                  "  Status:       " + std::string(built ? "built" : "not built")});
+                return 0;
+            }
+            if (args.size() == 4 && args[2] == "version") {
+                crow::set_dependency_fields("crow.toml", name, {{"tag", args[3]}, {"rev", ""}});
+                print(std::cout, {"[dep] " + name, "  Set version to " + args[3],
+                                  "  " + crow::done_line(start)});
+                return 0;
+            }
+            if (args.size() == 4 && args[2] == "rev") {
+                crow::set_dependency_fields("crow.toml", name, {{"rev", args[3]}, {"tag", ""}});
+                print(std::cout,
+                      {"[dep] " + name, "  Set rev to " + args[3], "  " + crow::done_line(start)});
+                return 0;
+            }
+            if (args.size() == 4 && args[2] == "build-system") {
+                crow::set_dependency_fields("crow.toml", name,
+                                            {{"build-system", args[3] == "auto" ? "" : args[3]}});
+                print(std::cout, {"[dep] " + name, "  Set build-system to " + args[3],
+                                  "  " + crow::done_line(start)});
+                return 0;
+            }
+            return usage();
         }
 
         if (command == "build") {
@@ -228,7 +357,8 @@ namespace {
                     options.bin = args[++i];
                 else if (args[i] == "--features" && i + 1 < args.size())
                     parse_feature_list(args[++i], options.features);
-                else
+                else if (try_parse_jobs(args, i, options.jobs)) {
+                } else
                     return usage();
             }
             crow::build_project(fs::current_path(), options);
@@ -251,7 +381,8 @@ namespace {
                     options.bin = args[++i];
                 else if (args[i] == "--features" && i + 1 < args.size())
                     parse_feature_list(args[++i], options.features);
-                else
+                else if (try_parse_jobs(args, i, options.jobs)) {
+                } else
                     return usage();
             }
             auto bins = crow::list_bins(fs::current_path(), options);
@@ -291,7 +422,8 @@ namespace {
                     options.all_features = true;
                 else if (args[i] == "--features" && i + 1 < args.size())
                     parse_feature_list(args[++i], options.features);
-                else if (filter.empty() && args[i].rfind("-", 0) != 0)
+                else if (try_parse_jobs(args, i, options.jobs)) {
+                } else if (filter.empty() && args[i].rfind("-", 0) != 0)
                     filter = args[i];
                 else
                     return usage();
@@ -333,6 +465,7 @@ int main(int argc, char **argv)
     int wrapped = crow::compiler_wrapper_main(argc, argv);
     if (wrapped >= 0)
         return wrapped;
+    crow::platform::enable_ansi();
     auto start = std::chrono::steady_clock::now();
     try {
         return dispatch({argv + 1, argv + argc}, start);

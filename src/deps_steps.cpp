@@ -302,7 +302,7 @@ namespace crow::deps_detail {
     void Steps::take(const std::string &line)
     {
         if ((error_lines_ > 0 || line.find("error:") != std::string::npos ||
-             line.find("Error") != std::string::npos) &&
+             line.find("Error") != std::string::npos || line.rfind("cannot start ", 0) == 0) &&
             error_lines_ < 8) {
             error_ += line + "\n";
             ++error_lines_;

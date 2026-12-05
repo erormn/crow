@@ -91,6 +91,17 @@ namespace crow {
             return ftxui::hbox(std::move(parts));
         }
 
+        std::string animate_ellipsis(const std::string &text, size_t phase)
+        {
+            size_t pos = text.find("...");
+            if (pos == std::string::npos)
+                return text;
+            static const char *const frames[3] = {".  ", ".. ", "..."};
+            std::string out = text;
+            out.replace(pos, 3, frames[(phase / 4) % 3]);
+            return out;
+        }
+
         std::vector<std::string> render_element(ftxui::Element elem, int width, int height)
         {
             auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(width),
@@ -220,7 +231,7 @@ namespace crow {
             frame += "\x1b[" + std::to_string(drawn_) + "A\x1b[J";
         }
         std::string name = clean(label, width_ - 1);
-        std::string gap(name.size() < 36 ? 36 - name.size() : 1, ' ');
+        std::string gap(name.size() < 48 ? 48 - name.size() : 2, ' ');
         std::string state = "done   " + detail;
         auto name_elem = color_ ? (ftxui::text(name) | ftxui::bold) : ftxui::text(name);
         auto state_elem =
@@ -250,13 +261,14 @@ namespace crow {
         ftxui::Element title_elem =
             color_ ? (ftxui::text(title) | ftxui::bold) : ftxui::text(title);
         ftxui::Element status_elem = ftxui::text(state);
-        if (color_) {
-            if (state == "running") {
-                size_t phase =
-                    static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        size_t phase = 0;
+        if (state == "running")
+            phase = static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                             std::chrono::steady_clock::now() - start_)
                                             .count() /
                                         80);
+        if (color_) {
+            if (state == "running") {
                 status_elem = gradient_text(state, phase);
             } else if (state == "done") {
                 status_elem = ftxui::text(state) | ftxui::color(ftxui::Color::Green);
@@ -269,9 +281,11 @@ namespace crow {
         rows.push_back(ftxui::hbox({title_elem, ftxui::text(gap), status_elem}));
         size_t body = std::max<size_t>(tail_.size(), 2);
         for (size_t i = 0; i < body; ++i) {
-            if (i < tail_.size())
-                rows.push_back(styled_line("  " + tail_[i], color_));
-            else
+            if (i < tail_.size()) {
+                const std::string line =
+                    (tty_ && state == "running") ? animate_ellipsis(tail_[i], phase) : tail_[i];
+                rows.push_back(styled_line("  " + line, color_));
+            } else
                 rows.push_back(ftxui::text(""));
         }
 
@@ -362,7 +376,7 @@ namespace crow {
             drawn_ = 0;
         }
         std::string name = clean(label, width_ - 1);
-        std::string gap(name.size() < 36 ? 36 - name.size() : 1, ' ');
+        std::string gap(name.size() < 48 ? 48 - name.size() : 2, ' ');
         std::string state = "done   " + detail;
         auto name_elem = color_ ? (ftxui::text(name) | ftxui::bold) : ftxui::text(name);
         auto state_elem =
@@ -422,9 +436,12 @@ namespace crow {
         for (size_t idx : order) {
             const auto &r = rows_[idx];
             std::string state = r.failed ? "failed" : "running";
-            std::string title = clean(r.title, width_ - state.size() - 2);
-            size_t column = std::min<size_t>(width_ - 1, std::max<size_t>(48, title.size() + 8));
-            std::string gap(column - title.size() - state.size(), ' ');
+            size_t max_title = width_ > static_cast<int>(state.size() + 2)
+                                   ? static_cast<size_t>(width_) - state.size() - 2
+                                   : 1;
+            std::string title = clean(r.title, max_title);
+            size_t target = std::min<size_t>(48, max_title);
+            std::string gap(title.size() < target ? target - title.size() : 2, ' ');
             auto title_elem = color_ ? (ftxui::text(title) | ftxui::bold) : ftxui::text(title);
             auto status_elem = ftxui::text(state);
             if (color_) {
@@ -432,8 +449,15 @@ namespace crow {
                                        : gradient_text(state, phase);
             }
             elems.push_back(ftxui::hbox({title_elem, ftxui::text(gap), status_elem}));
-            if (!r.detail.empty())
-                elems.push_back(styled_line("  " + r.detail, color_));
+            if (!r.detail.empty()) {
+                if (r.failed) {
+                    elems.push_back(
+                        color_ ? (ftxui::text("  " + r.detail) | ftxui::color(ftxui::Color::Red))
+                               : ftxui::text("  " + r.detail));
+                } else {
+                    elems.push_back(styled_line("  " + animate_ellipsis(r.detail, phase), color_));
+                }
+            }
         }
         std::string frame;
         if (drawn_)

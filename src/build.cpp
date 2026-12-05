@@ -321,7 +321,7 @@ namespace crow {
             if (!options.bin.empty())
                 throw Error("custom projects do not support --bin");
             auto start = std::chrono::steady_clock::now();
-            DepsResult deps = build_deps(root, m, release, verbose);
+            DepsResult deps = build_deps(root, m, release, verbose, options.jobs);
             std::vector<std::string> all_defines = m.build.defines;
             all_defines.insert(all_defines.end(), deps.defines.begin(), deps.defines.end());
             std::map<std::string, std::string> env = {
@@ -422,7 +422,7 @@ namespace crow {
                                                 : "no source files matched [build].sources");
 
         auto start = std::chrono::steady_clock::now();
-        DepsResult deps = build_deps(root, m, release, verbose);
+        DepsResult deps = build_deps(root, m, release, verbose, options.jobs);
 
         std::string cc = resolve_cc(m);
         std::string cxx = resolve_cxx(m);
@@ -710,6 +710,10 @@ namespace crow {
         }
 
         Command command{{"ninja", "-f", file.generic_string()}, root, {}};
+        if (options.jobs > 0) {
+            command.argv.push_back("-j");
+            command.argv.push_back(std::to_string(options.jobs));
+        }
         if (!options.bin.empty())
             command.argv.push_back(outpath.generic_string());
         if (verbose) {
@@ -804,7 +808,7 @@ namespace crow {
                                        : "no tests matched '" + filter + "'");
 
         auto start = std::chrono::steady_clock::now();
-        DepsResult deps = build_deps(root, m, release, verbose);
+        DepsResult deps = build_deps(root, m, release, verbose, options.jobs);
 
         bool is_lib = m.type == "lib" || m.type == "static";
         fs::path built_lib;
@@ -908,6 +912,10 @@ namespace crow {
         fs::path file = outdir / "build.ninja";
         write_file(root / file, ninja);
         Command compile{{"ninja", "-f", file.generic_string()}, root, {}};
+        if (options.jobs > 0) {
+            compile.argv.push_back("-j");
+            compile.argv.push_back(std::to_string(options.jobs));
+        }
         if (verbose)
             compile.argv.push_back("-v");
         run_checked(compile, {}, "building tests");
@@ -965,7 +973,7 @@ namespace crow {
                                                 : "no source files matched [build].sources");
 
         auto start = std::chrono::steady_clock::now();
-        DepsResult deps = build_deps(root, m, release, verbose);
+        DepsResult deps = build_deps(root, m, release, verbose, options.jobs);
 
         std::string cc = resolve_cc(m);
         std::string cxx = resolve_cxx(m);
@@ -1064,6 +1072,10 @@ namespace crow {
         write_file(root / file, ninja);
 
         Command compile{{"ninja", "-f", file.generic_string()}, root, {}};
+        if (options.jobs > 0) {
+            compile.argv.push_back("-j");
+            compile.argv.push_back(std::to_string(options.jobs));
+        }
         if (verbose) {
             compile.argv.push_back("-v");
             std::cout << platform::command_line(compile) << std::endl;

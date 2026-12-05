@@ -197,7 +197,7 @@ namespace crow {
     }
 
     DepsResult build_deps(const fs::path &root, const Manifest &manifest, bool release,
-                          bool verbose)
+                          bool verbose, unsigned int jobs)
     {
         DepsResult result;
         Lock old = load_lock(root / "crow.lock");
@@ -295,12 +295,37 @@ namespace crow {
             size_t completed = 0;
             auto ensure_ui = [&](size_t i) -> size_t {
                 if (items[i].ui_id == static_cast<size_t>(-1)) {
-                    items[i].ui_id = ui.add("[" + std::to_string(i + 1) + "/" + std::to_string(n) +
-                                                "] " + active_deps[i]->name + " (" +
-                                                dep_source_kind(*active_deps[i]) + ")",
-                                            i);
+                    items[i].ui_id = ui.add(
+                        active_deps[i]->name + " (" + dep_source_kind(*active_deps[i]) + ")", i);
                 }
                 return items[i].ui_id;
+            };
+
+            auto first_nonempty = [](const std::string &s) -> std::string {
+                size_t pos = 0;
+                while (pos < s.size()) {
+                    size_t end = s.find('\n', pos);
+                    std::string line =
+                        end == std::string::npos ? s.substr(pos) : s.substr(pos, end - pos);
+                    while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+                        line.pop_back();
+                    size_t start = line.find_first_not_of(' ');
+                    if (start != std::string::npos)
+                        return line.substr(start);
+                    if (end == std::string::npos)
+                        break;
+                    pos = end + 1;
+                }
+                return {};
+            };
+            auto fail_reason = [&](size_t i) -> std::string {
+                std::string line = first_nonempty(items[i].error_output);
+                if (!line.empty())
+                    return line;
+                line = first_nonempty(items[i].error);
+                if (!line.empty())
+                    return line;
+                return "failed";
             };
 
             auto dep_version = [&](size_t i) {
@@ -350,7 +375,8 @@ namespace crow {
                     if (items[i].ui_id != static_cast<size_t>(-1)) {
                         ui.finish_task(items[i].ui_id, true,
                                        "[" + std::to_string(completed) + "/" + std::to_string(n) +
-                                           "] " + dep.name + dep_version(i),
+                                           "] " + dep.name + dep_version(i) + " (" +
+                                           dep_source_kind(dep) + ") (" + items[i].system + ")",
                                        "(cached)");
                     }
                     return;
@@ -361,9 +387,8 @@ namespace crow {
                     std::lock_guard<std::mutex> lk(mu);
                     id = ensure_ui(i);
                 }
-                ui.set_title(id, "[" + std::to_string(i + 1) + "/" + std::to_string(n) + "] " +
-                                     dep.name + " (" + dep_source_kind(dep) + ") (" +
-                                     items[i].system + ")");
+                ui.set_title(id, dep.name + " (" + dep_source_kind(dep) + ") (" + items[i].system +
+                                     ")");
 
                 fs::remove(stamp);
                 remove_tree(prefix);
@@ -427,16 +452,19 @@ namespace crow {
                 items[i].state = State::Done;
                 ui.finish_task(id, true,
                                "[" + std::to_string(completed) + "/" + std::to_string(n) + "] " +
-                                   dep.name + dep_version(i),
+                                   dep.name + dep_version(i) + " (" + dep_source_kind(dep) + ") (" +
+                                   items[i].system + ")",
                                detail);
             };
 
-            unsigned int cores = std::thread::hardware_concurrency();
+            unsigned int cores = jobs > 0 ? jobs : std::thread::hardware_concurrency();
             if (cores == 0)
                 cores = 4;
             size_t max_builds =
-                std::min<size_t>(n, std::max<size_t>(2, std::min<size_t>(4, cores)));
-            size_t worker_count = std::min<size_t>(n, std::max<size_t>(max_builds, 8));
+                jobs == 1 ? 1
+                          : std::min<size_t>(n, std::max<size_t>(2, std::min<size_t>(4, cores)));
+            size_t worker_count =
+                jobs == 1 ? 1 : std::min<size_t>(n, std::max<size_t>(max_builds, 8));
             unsigned int per_build_jobs =
                 std::max(1u, cores / static_cast<unsigned int>(max_builds));
             size_t active_builds = 0;
@@ -516,7 +544,7 @@ namespace crow {
                                 items[pick].error = e.what();
                                 items[pick].state = State::Failed;
                                 ui.finish_task(items[pick].ui_id, false, active_deps[pick]->name,
-                                               "failed");
+                                               fail_reason(pick));
                             }
                             cv.notify_all();
                         } else {
@@ -536,7 +564,7 @@ namespace crow {
                                 } else {
                                     items[pick].state = State::Failed;
                                     ui.finish_task(items[pick].ui_id, false,
-                                                   active_deps[pick]->name, "failed");
+                                                   active_deps[pick]->name, fail_reason(pick));
                                 }
                             }
                             cv.notify_all();
@@ -583,7 +611,10 @@ namespace crow {
                 if (dep_failed) {
                     items[i].state = State::Failed;
                     if (items[i].ui_id != static_cast<size_t>(-1))
-                        ui.finish_task(items[i].ui_id, false, active_deps[i]->name, "failed");
+                        ui.finish_task(items[i].ui_id, false, active_deps[i]->name,
+                                       !items[i].error.empty() || !items[i].error_output.empty()
+                                           ? fail_reason(i)
+                                           : std::string("skipped (earlier dependency failed)"));
                     continue;
                 }
                 try {
@@ -592,7 +623,7 @@ namespace crow {
                     items[i].error = e.what();
                     items[i].state = State::Failed;
                     if (items[i].ui_id != static_cast<size_t>(-1))
-                        ui.finish_task(items[i].ui_id, false, active_deps[i]->name, "failed");
+                        ui.finish_task(items[i].ui_id, false, active_deps[i]->name, fail_reason(i));
                 }
             }
 
@@ -742,7 +773,7 @@ namespace crow {
                     TaskView view(std::cout, "", false, color, platform::terminal_width());
                     view.collapse("[" + std::to_string(index) + "/" +
                                       std::to_string(active_deps.size()) + "] " + dep.name + " " +
-                                      version,
+                                      version + " (" + dep_source_kind(dep) + ") (" + system + ")",
                                   "(" + timed.substr(timed.find("in ")));
                 } else if (system == "crow") {
                     prep.clear();
@@ -756,7 +787,7 @@ namespace crow {
                     TaskView view(std::cout, "", false, color, platform::terminal_width());
                     view.collapse("[" + std::to_string(index) + "/" +
                                       std::to_string(active_deps.size()) + "] " + dep.name +
-                                      " path",
+                                      " path (" + dep_source_kind(dep) + ") (" + system + ")",
                                   "(" + timed.substr(timed.find("in ")));
                 } else {
                     prep.replace("Copying source...");
@@ -768,7 +799,8 @@ namespace crow {
                         deps / (dep.name + ".log"), verbose);
                     try {
                         deps_detail::build_one(dep, system, work / inside, prefix, earlier, cc,
-                                               toolchain_file, manifest.build, release, steps);
+                                               toolchain_file, manifest.build, release, steps,
+                                               jobs);
                     } catch (const Error &) {
                         if (system != "make" || !dep.build_system.empty() ||
                             !(steps.said("No rule to make target") && steps.said("install")))
@@ -784,7 +816,8 @@ namespace crow {
                                               ? " " + dep.rev.substr(0, 10)
                                               : " " + lock[dep.name].resolved.substr(0, 10);
                     steps.done("[" + std::to_string(index) + "/" +
-                               std::to_string(active_deps.size()) + "] " + dep.name + version);
+                               std::to_string(active_deps.size()) + "] " + dep.name + version +
+                               " (" + dep_source_kind(dep) + ") (" + system + ")");
                 }
                 write_file(stamp, chain);
                 if (system != "none")
