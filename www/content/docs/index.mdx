@@ -1,0 +1,40 @@
+---
+title: Quickstart & Install
+description: Install and build your first project.
+---
+
+Fetch C and C++ dependencies from Git, Mercurial, Subversion, archives, local paths, or system `pkg-config`. Each library's build system is detected automatically, compiled in parallel, and cached across projects.
+
+## Install
+
+Grab a binary from [GitHub Releases](https://github.com/erorndev/crow/releases) (`windows-x86_64`, `linux-x86_64`, `linux-arm64`, `macos-arm64`), or build from source:
+
+```bash
+git clone https://github.com/erorndev/crow.git
+cd crow
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+Once installed, `crow` can rebuild itself:
+
+```bash
+crow build --release
+```
+
+## First Project
+
+```bash
+crow init hello
+cd hello
+crow add https://github.com/madler/zlib
+crow run
+```
+
+## What It Supports
+
+- **9 build backends:** `cmake` (with CMake 4 `CMPxxxx OLD` fallback), `meson`, `make`, `autotools`, `perl-configure`, `b2` (Boost.Build), `sources` (C/C++), `custom` (`build-command`), and `none` (header-only).
+- **6 source types:** `git` (with submodules), `hg` (`--hg`), `svn` (`--svn`), `url` (with `--sha256`), `path`, and `system` (`pkg-config`).
+- **Global build cache:** shares compiled dependency prefixes across projects by OS, compiler, flags, and lock hash.
+- **Target-specific config:** `[target.windows]`, `[target.linux]`, and `[target.macos]` for flags and dependencies.
+- **Terminal UI:** progress bars, `crow dep` info cards, `crow tree`, and `crow watch`.

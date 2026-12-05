@@ -1,0 +1,37 @@
+---
+title: CLI Reference
+description: Commands and flags.
+---
+
+## Project
+
+| Command | Description |
+|---|---|
+| `crow init [name] [--lib]` | Create a `bin` or `lib` project |
+| `crow check [--release] [-j <n\|auto>]` | Compile without linking |
+| `crow clean` | Delete `target/` build artifacts |
+| `crow doc` | Generate project documentation |
+| `crow self-update [--force]` | Update `crow` from GitHub Releases |
+
+## Dependencies
+
+| Command | Description |
+|---|---|
+| `crow add <url> [--name <n>] [--tag <t> \| --rev <r>] [--header-only]` | Add a Git, Hg (`/hg/`), or SVN (`/svn/`, `svn://`) dependency |
+| `crow add --hg <url> [--tag <t> \| --rev <r>]` | Add a Mercurial dependency |
+| `crow add --svn <url> [--rev <r>]` | Add a Subversion dependency |
+| `crow add --url <url> --sha256 <hash> [--name <n>]` | Add a SHA-256 verified archive |
+| `crow remove <name>...` | Remove one or more dependencies |
+| `crow dep <name> [info \| version <tag> \| rev <hash> \| build-system <sys\|auto>]` | Inspect or edit a dependency in `crow.toml` |
+| `crow fetch [name]` | Download dependencies and update `crow.lock` without building |
+| `crow update [name]` | Update `crow.lock` to latest matching revisions |
+| `crow tree` | Print the dependency tree |
+
+## Build & Run
+
+| Command | Description |
+|---|---|
+| `crow build [--release] [--verbose] [-j <n\|auto>] [--bin <name>] [--features <f1,f2>]` | Build dependencies and project |
+| `crow run [--release] [-j <n\|auto>] [--bin <name>] [-- args]` | Build and run the binary |
+| `crow test [--release] [-j <n\|auto>] [filter]` | Build and run unit tests |
+| `crow watch [build \| check \| test \| run] [args...]` | Watch source files and re-run on save |

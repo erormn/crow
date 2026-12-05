@@ -1,0 +1,34 @@
+---
+title: Benchmarks & Compatibility
+description: Measured build timings, global cache speedups, and WSL test results.
+---
+
+## Global Build Cache
+
+Measured on Windows 11 with 10 dependencies (`zlib`, `brotli`, `raylib`, `curl`, `tinyexpr`, `nghttp2`, `sqlite3`, `libuv`, `nlohmann-json`, `musa-veil`):
+
+| Scenario | Time | Notes |
+|---|---|---|
+| **Cold build** (first project, `crow build`) | ~120s | Clones and compiles all 10 dependencies in parallel |
+| **New project, warm global cache** (`crow build`) | **0.9s** | Restores all 10 prefixes from global cache and compiles `main.c` |
+| **Incremental no-op** (`crow build`) | **0.4s** | 10 dependencies up to date, 0 files compiled |
+| **Self-hosting incremental** (`crow build --release`) | **5.5s** | Compiles 15 C++17 files of `crow` itself |
+
+Set `CROW_NO_BUILD_CACHE=1` to bypass the global build cache.
+
+## WSL Stress Test
+
+Tested in Ubuntu WSL (`CROW_NO_BUILD_CACHE=1`, zero-config `crow init && crow add && crow build`):
+
+| Backend / VCS | Passed | Packages |
+|---|---|---|
+| **CMake (git)** | 14 / 14 | `zlib` (4s), `brotli` (8s), `yyjson` (4s), `cjson` (7s), `fmt` (6s), `spdlog` (7s), `xxhash` (3s), `lz4` (6s), `zstd` (7s), `libuv` (5s), `nghttp2` (35s), `nlohmann-json` (29s), `glm` (7s), `sqlite3` (5s) |
+| **Make (git)** | 4 / 4 | `tinyexpr` (3s), `monocypher` (2s), `sds` (2s), `bzip2` (3s) |
+| **Autotools (git)** | 3 / 3 | `little-cms` (10s), `libffi` (11s), `libev` (7s) |
+| **Meson (git)** | 2 / 4 | `inih` (16s), `graphene` (24s) |
+| **Mercurial (`--hg`)** | 1 / 1 | `lemon` (25s, auto-patched CMake 4 `CMP0048 OLD`) |
+
+## Ecosystem Coverage
+
+- **Linux / macOS:** ~85-88% zero-config (~92-95% with `configure-args` or `build-command`)
+- **Windows:** ~74-78% zero-config (~84-88% with `configure-args` or `build-command`)
