@@ -1129,7 +1129,7 @@ namespace crow {
                 if (it != lock.end() && !it->second.resolved.empty()) {
                     std::string r = it->second.resolved;
                     if (r.size() > 12)
-                        r = r.substr(0, 12);
+                        r.resize(12);
                     out += " [" +
                            (dep.url.empty() ? std::string("rev: ") : std::string("sha256: ")) + r +
                            "]";

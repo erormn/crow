@@ -418,7 +418,7 @@ namespace crow {
                         else if (word.size() > 4 && word.compare(word.size() - 4, 4, ".lib") == 0 &&
                                  word.find('/') == std::string::npos &&
                                  word.find('\\') == std::string::npos)
-                            word = word.substr(0, word.size() - 4);
+                            word.resize(word.size() - 4);
                         else
                             continue;
                         if (!word.empty() && platform::is_system_library(word))

@@ -101,7 +101,8 @@ namespace crow {
         bool in_block = false, in_line = false, in_str = false, in_chr = false;
         for (size_t i = 0; i < raw.size(); ++i) {
             char c = raw[i];
-            char next = i + 1 < raw.size() ? raw[i + 1] : '\0';
+            bool has_next = i + 1 < raw.size();
+            char next = has_next ? raw[i + 1] : '\0';
             if (in_block) {
                 if (c == '*' && next == '/') {
                     in_block = false;
@@ -115,12 +116,12 @@ namespace crow {
                     stripped += '\n';
                 }
             } else if (in_str) {
-                if (c == '\\' && i + 1 < raw.size())
+                if (c == '\\' && has_next)
                     ++i;
                 else if (c == '"')
                     in_str = false;
             } else if (in_chr) {
-                if (c == '\\' && i + 1 < raw.size())
+                if (c == '\\' && has_next)
                     ++i;
                 else if (c == '\'')
                     in_chr = false;

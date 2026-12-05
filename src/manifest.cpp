@@ -455,7 +455,8 @@ namespace crow {
 
     void add_dependency(const fs::path &file, const Dependency &dep)
     {
-        for (const auto &existing : load_manifest(file).deps)
+        Manifest existing_manifest = load_manifest(file);
+        for (const auto &existing : existing_manifest.deps)
             if (existing.name == dep.name)
                 throw Error("dependency '" + dep.name + "' already exists");
 

@@ -49,7 +49,7 @@ namespace crow {
             const std::string &diagnostics() const;
 
         private:
-            void take(std::string line);
+            void take(const std::string &line);
 
             TaskView &view_;
             std::string partial_;

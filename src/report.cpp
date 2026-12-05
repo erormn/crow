@@ -271,7 +271,7 @@ namespace crow {
         partial_.clear();
     }
 
-    void NinjaReport::take(std::string line)
+    void NinjaReport::take(const std::string &line)
     {
         int current = 0, total = 0;
         size_t used = 0;
