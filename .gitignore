@@ -3,4 +3,5 @@ build/
 build-dev/
 build-linux/
 build-asan/
+build-tsan/
 target/
