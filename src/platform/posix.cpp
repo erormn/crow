@@ -179,6 +179,11 @@ namespace crow {
             return "c++";
         }
 
+        std::vector<std::string> default_cxx_flags()
+        {
+            return {};
+        }
+
         std::string archiver()
         {
             return "ar";

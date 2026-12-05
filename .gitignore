@@ -2,4 +2,5 @@ docs/
 build/
 build-dev/
 build-linux/
+build-asan/
 target/

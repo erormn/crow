@@ -322,6 +322,7 @@ namespace crow {
                 prep.clear();
                 ++result.up_to_date;
             } else {
+                ++result.rebuilt;
                 fs::path work = deps / (dep.name + ".src");
                 fs::remove(stamp);
                 remove_tree(prefix);
@@ -368,7 +369,7 @@ namespace crow {
                                                toolchain_file, manifest.build, release, steps);
                     } catch (const Error &) {
                         if (system != "make" || !dep.build_system.empty() ||
-                            !steps.said("No rule to make target 'install'"))
+                            !(steps.said("No rule to make target") && steps.said("install")))
                             throw;
                         remove_tree(prefix);
                         deps_detail::install_headers(source, prefix);

@@ -359,6 +359,11 @@ namespace crow {
             return "clang++";
         }
 
+        std::vector<std::string> default_cxx_flags()
+        {
+            return {"-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"};
+        }
+
         std::string archiver()
         {
             return "llvm-ar";

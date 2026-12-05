@@ -463,6 +463,8 @@ namespace crow {
             common_flags += " -fPIC";
 
         std::string c_extra, cxx_extra;
+        for (const auto &flag : platform::default_cxx_flags())
+            cxx_extra += " " + dollars(platform::command_line({{flag}, {}, {}}));
         for (const auto &flag : m.build.cflags)
             c_extra += " " + dollars(platform::command_line({{flag}, {}, {}}));
         for (const auto &flag : m.build.cxxflags)
@@ -665,6 +667,15 @@ namespace crow {
             std::error_code ec;
             fs::remove(root / default_outpath, ec);
         }
+        if (deps.rebuilt > 0) {
+            std::error_code ec;
+            if (has_default_target && (options.bin.empty() || options.bin == m.name))
+                fs::remove(root / default_outpath, ec);
+            for (const auto &b : bins) {
+                if (options.bin.empty() || options.bin == b.name)
+                    fs::remove(root / outdir / (b.name + platform::exe_suffix()), ec);
+            }
+        }
 
         auto write_compdb = [&]() {
             std::string compdb = capture(
@@ -830,6 +841,8 @@ namespace crow {
         for (const auto &flag : m.build.cflags)
             cflags += " " + dollars(platform::command_line({{flag}, {}, {}}));
         std::string cxxflags = "-std=" + m.cpp_standard + " " + common;
+        for (const auto &flag : platform::default_cxx_flags())
+            cxxflags += " " + dollars(platform::command_line({{flag}, {}, {}}));
         for (const auto &flag : m.build.cxxflags)
             cxxflags += " " + dollars(platform::command_line({{flag}, {}, {}}));
 

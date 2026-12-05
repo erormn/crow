@@ -9,6 +9,7 @@ namespace crow::platform {
     std::string command_line(const Command &);
     std::string default_compiler();
     std::string default_cxx_compiler();
+    std::vector<std::string> default_cxx_flags();
     std::string archiver();
     std::string resource_compiler();
     std::string exe_suffix();
