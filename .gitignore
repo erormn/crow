@@ -5,3 +5,7 @@ build-linux/
 build-asan/
 build-tsan/
 target/
+www/node_modules/
+www/.next/
+www/out/
+www/.source/

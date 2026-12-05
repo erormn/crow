@@ -245,6 +245,7 @@ namespace crow {
                 if (clone_code == 127)
                     throw Error(
                         "hg not found on PATH; install Mercurial to fetch Mercurial dependencies");
+                bool used_rev_clone = (clone_code == 0);
                 if (clone_code != 0) {
                     remove_tree(partial);
                     clone_out.clear();
@@ -263,6 +264,14 @@ namespace crow {
                      {},
                      {}},
                     [&](const std::string &chunk) { node_out += chunk; });
+                if (log_code != 0 && used_rev_clone) {
+                    node_out.clear();
+                    log_code = run_piped(
+                        {{"hg", "-R", partial.string(), "log", "-r", "tip", "--template", "{node}"},
+                         {},
+                         {}},
+                        [&](const std::string &chunk) { node_out += chunk; });
+                }
                 if (log_code != 0)
                     throw Error(what + " failed: '" + target + "' not found in " + source);
                 size_t first = node_out.find_first_not_of(" \t\r\n");
