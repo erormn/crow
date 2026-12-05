@@ -8,8 +8,11 @@
 #include "ui.hpp"
 #include "util.hpp"
 #include <algorithm>
+#include <condition_variable>
 #include <iostream>
+#include <mutex>
 #include <sstream>
+#include <thread>
 
 namespace crow {
 
@@ -219,6 +222,390 @@ namespace crow {
         for (const auto &dep : manifest.deps) {
             if (dep.enabled)
                 active_deps.push_back(&dep);
+        }
+
+        if (active_deps.size() >= 2 && !verbose) {
+            size_t n = active_deps.size();
+            std::map<std::string, size_t> name_to_idx;
+            for (size_t i = 0; i < n; ++i)
+                name_to_idx[active_deps[i]->name] = i;
+
+            std::vector<std::vector<size_t>> parent_indices(n);
+            for (size_t i = 0; i < n; ++i) {
+                for (const auto &p : active_deps[i]->depends_on) {
+                    if (auto it = name_to_idx.find(p); it != name_to_idx.end())
+                        parent_indices[i].push_back(it->second);
+                }
+            }
+
+            enum class State {
+                FetchPending,
+                Fetching,
+                FetchDone,
+                Building,
+                Done,
+                NeedsRetry,
+                Failed
+            };
+            struct DepWork {
+                    State state = State::FetchPending;
+                    fs::path source;
+                    std::string resolved_id;
+                    std::string system;
+                    fs::path prefix;
+                    fs::path work;
+                    std::string error;
+                    std::string error_output;
+                    size_t ui_id = static_cast<size_t>(-1);
+                    bool lock_updated = false;
+                    Locked locked;
+            };
+
+            std::vector<DepWork> items(n);
+            for (size_t i = 0; i < n; ++i) {
+                const Dependency &dep = *active_deps[i];
+                items[i].prefix = deps / dep.name;
+                items[i].work = deps / (dep.name + ".src");
+                if (!dep.path.empty()) {
+                    fs::path p(dep.path);
+                    fs::path source = p.is_absolute() ? p : (fs::absolute(root) / p);
+                    source = source.lexically_normal();
+                    if (!fs::is_directory(source))
+                        throw Error("dependency '" + dep.name +
+                                    "': path not found: " + source.string());
+                    items[i].source = source;
+                    items[i].resolved_id = deps_detail::path_fingerprint(source);
+                    items[i].state = State::FetchDone;
+                } else if (is_cached(dep, lock)) {
+                    Lock local_lock = lock;
+                    items[i].source = fetch(dep, local_lock);
+                    items[i].locked = local_lock[dep.name];
+                    items[i].resolved_id = items[i].locked.resolved;
+                    items[i].state = State::FetchDone;
+                } else {
+                    items[i].state = State::FetchPending;
+                }
+            }
+
+            bool tty = platform::is_terminal();
+            bool color = tty && platform::environment_variable("NO_COLOR").empty();
+            MultiTaskView ui(std::cout, tty, color, platform::terminal_width());
+            std::mutex mu;
+            std::condition_variable cv;
+            auto ensure_ui = [&](size_t i) -> size_t {
+                if (items[i].ui_id == static_cast<size_t>(-1)) {
+                    items[i].ui_id = ui.add("[" + std::to_string(i + 1) + "/" + std::to_string(n) +
+                                            "] " + active_deps[i]->name);
+                }
+                return items[i].ui_id;
+            };
+
+            auto dep_version = [&](size_t i) {
+                const Dependency &dep = *active_deps[i];
+                if (!dep.path.empty())
+                    return std::string(" path");
+                if (!dep.tag.empty())
+                    return " " + dep.tag;
+                if (!dep.rev.empty())
+                    return " " + dep.rev.substr(0, 10);
+                return " " + items[i].resolved_id.substr(0, 10);
+            };
+
+            auto make_stamp_text = [&](size_t i, const std::vector<size_t> &earlier_idx) {
+                const Dependency &dep = *active_deps[i];
+                std::string text = cc + " toolchain 5";
+                for (size_t p : earlier_idx)
+                    text += "\n" + active_deps[p]->name + " " + items[p].resolved_id;
+                text += "\n" + dep.name + " " + items[i].resolved_id + " " + items[i].system;
+                for (const auto *list : {&dep.configure_args, &dep.build_args}) {
+                    text += " |";
+                    for (const auto &arg : *list)
+                        text += " " + arg;
+                }
+                return text;
+            };
+
+            auto build_item = [&](size_t i, const std::vector<size_t> &earlier_idx,
+                                  unsigned int jobs_count) {
+                const Dependency &dep = *active_deps[i];
+                fs::path source = items[i].source;
+                fs::path inside = build_root(source, dep.name);
+                items[i].system = (!dep.path.empty() && dep.build_system.empty() &&
+                                   fs::exists(source / "crow.toml"))
+                                      ? std::string("crow")
+                                      : detect(source / inside, dep);
+                std::string stamp_text = make_stamp_text(i, earlier_idx);
+                fs::path prefix = items[i].prefix;
+                fs::path work = items[i].work;
+                fs::path stamp = deps / (dep.name + ".stamp");
+
+                if (fs::exists(stamp) && read_file(stamp) == stamp_text) {
+                    std::lock_guard<std::mutex> lk(mu);
+                    ++result.up_to_date;
+                    items[i].state = State::Done;
+                    if (items[i].ui_id != static_cast<size_t>(-1)) {
+                        ui.finish_task(items[i].ui_id, true,
+                                       "[" + std::to_string(i + 1) + "/" + std::to_string(n) +
+                                           "] " + dep.name + dep_version(i),
+                                       "(cached)");
+                    }
+                    return;
+                }
+
+                size_t id;
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    id = ensure_ui(i);
+                }
+
+                fs::remove(stamp);
+                remove_tree(prefix);
+                remove_tree(work);
+                fs::create_directories(deps);
+
+                std::vector<fs::path> earlier_prefixes;
+                earlier_prefixes.reserve(earlier_idx.size());
+                for (size_t p : earlier_idx)
+                    earlier_prefixes.push_back(items[p].prefix);
+
+                std::string detail;
+                if (items[i].system == "none") {
+                    auto began = std::chrono::steady_clock::now();
+                    deps_detail::install_headers(source, prefix);
+                    std::string timed = done_line(began);
+                    detail = "(" + timed.substr(timed.find("in "));
+                } else if (items[i].system == "crow") {
+                    auto began = std::chrono::steady_clock::now();
+                    fs::path built = build_project(source, release, false);
+                    fs::create_directories(prefix / "lib");
+                    fs::copy_file(built, prefix / "lib" / built.filename(),
+                                  fs::copy_options::overwrite_existing);
+                    deps_detail::install_headers(source, prefix);
+                    std::string timed = done_line(began);
+                    detail = "(" + timed.substr(timed.find("in "));
+                } else {
+                    ui.update(id, "Copying source...");
+                    deps_detail::copy_source_tree(source, work);
+                    deps_detail::Steps steps(deps / (dep.name + ".log"),
+                                             [&](const std::string &line) { ui.update(id, line); });
+                    try {
+                        deps_detail::build_one(dep, items[i].system, work / inside, prefix,
+                                               earlier_prefixes, cc, toolchain_file, manifest.build,
+                                               release, steps, jobs_count);
+                    } catch (const Error &e) {
+                        if (items[i].system == "make" && dep.build_system.empty() &&
+                            steps.said("No rule to make target") && steps.said("install")) {
+                            remove_tree(prefix);
+                            deps_detail::install_headers(source, prefix);
+                            if (!fs::exists(prefix / "include")) {
+                                items[i].error_output = steps.error_output();
+                                throw;
+                            }
+                            write_file(prefix / ".headers-only", "");
+                        } else {
+                            items[i].error_output = steps.error_output();
+                            throw;
+                        }
+                    }
+                    detail = steps.done_detail();
+                }
+
+                write_file(stamp, stamp_text);
+                if (items[i].system != "none")
+                    remove_tree(work);
+
+                std::lock_guard<std::mutex> lk(mu);
+                ++result.rebuilt;
+                items[i].state = State::Done;
+                ui.finish_task(id, true,
+                               "[" + std::to_string(i + 1) + "/" + std::to_string(n) + "] " +
+                                   dep.name + dep_version(i),
+                               detail);
+            };
+
+            unsigned int cores = std::thread::hardware_concurrency();
+            if (cores == 0)
+                cores = 4;
+            size_t worker_count =
+                std::min<size_t>(n, std::max<size_t>(2, std::min<size_t>(4, cores)));
+            unsigned int per_build_jobs =
+                std::max(1u, cores / static_cast<unsigned int>(worker_count));
+
+            std::vector<std::thread> workers;
+            workers.reserve(worker_count);
+            for (size_t w = 0; w < worker_count; ++w) {
+                workers.emplace_back([&]() {
+                    for (;;) {
+                        size_t pick = n;
+                        bool do_fetch = false;
+                        {
+                            std::unique_lock<std::mutex> lk(mu);
+                            for (;;) {
+                                bool active = false;
+                                pick = n;
+                                for (size_t i = 0; i < n; ++i) {
+                                    if (items[i].state == State::Fetching ||
+                                        items[i].state == State::Building)
+                                        active = true;
+                                    if (items[i].state == State::FetchPending && pick == n) {
+                                        pick = i;
+                                        do_fetch = true;
+                                    }
+                                }
+                                if (pick == n) {
+                                    for (size_t i = 0; i < n; ++i) {
+                                        if (items[i].state != State::FetchDone)
+                                            continue;
+                                        bool ready = true;
+                                        for (size_t p : parent_indices[i]) {
+                                            if (items[p].state != State::Done) {
+                                                ready = false;
+                                                break;
+                                            }
+                                        }
+                                        if (ready) {
+                                            pick = i;
+                                            do_fetch = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (pick != n) {
+                                    items[pick].state =
+                                        do_fetch ? State::Fetching : State::Building;
+                                    if (do_fetch) {
+                                        size_t id = ensure_ui(pick);
+                                        ui.update(id, "Fetching...");
+                                    }
+                                    break;
+                                }
+                                if (!active)
+                                    return;
+                                cv.wait(lk);
+                            }
+                        }
+
+                        if (do_fetch) {
+                            Lock local_lock;
+                            {
+                                std::lock_guard<std::mutex> lk(mu);
+                                local_lock = lock;
+                            }
+                            try {
+                                fs::path src = fetch(*active_deps[pick], local_lock);
+                                std::lock_guard<std::mutex> lk(mu);
+                                items[pick].source = src;
+                                items[pick].locked = local_lock[active_deps[pick]->name];
+                                items[pick].resolved_id = items[pick].locked.resolved;
+                                items[pick].lock_updated = true;
+                                items[pick].state = State::FetchDone;
+                            } catch (const std::exception &e) {
+                                std::lock_guard<std::mutex> lk(mu);
+                                items[pick].error = e.what();
+                                items[pick].state = State::Failed;
+                                ui.finish_task(items[pick].ui_id, false, active_deps[pick]->name,
+                                               "failed");
+                            }
+                            cv.notify_all();
+                        } else {
+                            try {
+                                build_item(pick, parent_indices[pick], per_build_jobs);
+                            } catch (const Error &e) {
+                                std::lock_guard<std::mutex> lk(mu);
+                                items[pick].error = e.what();
+                                if (pick > 0 && parent_indices[pick].size() < pick &&
+                                    items[pick].system != "none" && items[pick].system != "crow") {
+                                    items[pick].state = State::NeedsRetry;
+                                    ui.update(items[pick].ui_id,
+                                              "Waiting for earlier dependencies to retry...");
+                                } else {
+                                    items[pick].state = State::Failed;
+                                    ui.finish_task(items[pick].ui_id, false,
+                                                   active_deps[pick]->name, "failed");
+                                }
+                            }
+                            cv.notify_all();
+                        }
+                    }
+                });
+            }
+            for (auto &w : workers)
+                w.join();
+
+            bool any_lock = false;
+            for (size_t i = 0; i < n; ++i) {
+                if (items[i].lock_updated) {
+                    lock[active_deps[i]->name] = items[i].locked;
+                    any_lock = true;
+                }
+            }
+            if (any_lock)
+                save_lock(root / "crow.lock", lock);
+
+            for (size_t i = 0; i < n; ++i) {
+                if (items[i].state != State::NeedsRetry && items[i].state != State::FetchDone)
+                    continue;
+                std::vector<size_t> earlier_idx;
+                bool dep_failed = false;
+                if (items[i].state == State::NeedsRetry) {
+                    for (size_t p = 0; p < i; ++p) {
+                        if (items[p].state == State::Failed) {
+                            dep_failed = true;
+                            break;
+                        }
+                        if (items[p].state == State::Done)
+                            earlier_idx.push_back(p);
+                    }
+                } else {
+                    for (size_t p : parent_indices[i]) {
+                        if (items[p].state != State::Done) {
+                            dep_failed = true;
+                            break;
+                        }
+                        earlier_idx.push_back(p);
+                    }
+                }
+                if (dep_failed) {
+                    items[i].state = State::Failed;
+                    if (items[i].ui_id != static_cast<size_t>(-1))
+                        ui.finish_task(items[i].ui_id, false, active_deps[i]->name, "failed");
+                    continue;
+                }
+                try {
+                    build_item(i, earlier_idx, cores);
+                } catch (const Error &e) {
+                    items[i].error = e.what();
+                    items[i].state = State::Failed;
+                    if (items[i].ui_id != static_cast<size_t>(-1))
+                        ui.finish_task(items[i].ui_id, false, active_deps[i]->name, "failed");
+                }
+            }
+
+            ui.close();
+            for (size_t i = 0; i < n; ++i) {
+                if (items[i].state == State::Failed) {
+                    if (!items[i].error_output.empty())
+                        std::cout << items[i].error_output;
+                    throw Error(items[i].error);
+                }
+            }
+
+            std::vector<bool> collected(n, false);
+            std::function<void(size_t)> collect_topo = [&](size_t i) {
+                if (collected[i])
+                    return;
+                collected[i] = true;
+                for (size_t p : parent_indices[i])
+                    collect_topo(p);
+                collect(*active_deps[i], items[i].prefix,
+                        items[i].system == "none" || fs::exists(items[i].prefix / ".headers-only"),
+                        result);
+            };
+            for (size_t i = 0; i < n; ++i)
+                collect_topo(i);
+            if (!manifest.deps.empty() || !old.empty())
+                save_lock(root / "crow.lock", lock);
+            return result;
         }
 
         std::vector<size_t> fetch_indices;

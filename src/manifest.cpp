@@ -87,6 +87,7 @@ namespace crow {
             d.build_args = list_of(t, "build-args");
             d.libs = list_of(t, "libs");
             d.include_dirs = list_of(t, "include-dirs");
+            d.depends_on = list_of(t, "depends-on");
             if (const toml::node *opt = t.get("optional")) {
                 if (auto b = opt->value<bool>()) {
                     d.optional = *b;
@@ -356,6 +357,33 @@ namespace crow {
                 }
             }
         }
+        std::map<std::string, size_t> dep_index;
+        for (size_t i = 0; i < m.deps.size(); ++i)
+            dep_index[m.deps[i].name] = i;
+        for (const auto &dep : m.deps) {
+            for (const auto &parent : dep.depends_on) {
+                if (parent == dep.name || !dep_index.count(parent))
+                    throw Error("dependency '" + dep.name + "' depends on unknown dependency '" +
+                                parent + "'");
+            }
+        }
+        std::vector<int> color(m.deps.size(), 0);
+        std::function<void(size_t)> dfs = [&](size_t u) {
+            color[u] = 1;
+            for (const auto &parent : m.deps[u].depends_on) {
+                size_t v = dep_index[parent];
+                if (color[v] == 1)
+                    throw Error("circular dependency in 'depends-on'");
+                if (color[v] == 0)
+                    dfs(v);
+            }
+            color[u] = 2;
+        };
+        for (size_t i = 0; i < m.deps.size(); ++i) {
+            if (color[i] == 0)
+                dfs(i);
+        }
+
         return m;
     }
 

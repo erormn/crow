@@ -164,3 +164,59 @@ TEST_CASE("multiple uncached dependencies are fetched in parallel")
     CHECK(lock.count("libb") == 1);
     CHECK(lock.count("libc") == 1);
 }
+
+TEST_CASE("depends-on and automatic sequential fallback order dependent builds")
+{
+    platform::set_environment("CROW_CACHE", (base() / "cache_dag").string());
+    remove_tree(base() / "cache_dag");
+
+    fs::path repo_a = base() / "dag_a";
+    remove_tree(repo_a);
+    write_file(repo_a / "a.h", "int a_val(void);\n");
+    write_file(repo_a / "a.c", "int a_val(void) { return 5; }\n");
+    write_file(repo_a / "CMakeLists.txt",
+               "cmake_minimum_required(VERSION 3.20)\nproject(a C)\nadd_library(a STATIC a.c)\n"
+               "install(TARGETS a DESTINATION lib)\ninstall(FILES a.h DESTINATION include)\n");
+    git(repo_a, {"init", "-q"});
+    git(repo_a, {"add", "-A"});
+    git(repo_a, {"commit", "-qm", "c"});
+    git(repo_a, {"tag", "v1"});
+
+    fs::path repo_b = base() / "dag_b";
+    remove_tree(repo_b);
+    write_file(repo_b / "b.h", "int b_val(void);\n");
+    write_file(repo_b / "b.c", "#include <a.h>\nint b_val(void) { return a_val() + 2; }\n");
+    write_file(repo_b / "CMakeLists.txt",
+               "cmake_minimum_required(VERSION 3.20)\nproject(b C)\n"
+               "find_path(A_INC a.h REQUIRED)\n"
+               "add_library(b STATIC b.c)\n"
+               "target_include_directories(b PRIVATE ${A_INC})\n"
+               "install(TARGETS b DESTINATION lib)\ninstall(FILES b.h DESTINATION include)\n");
+    git(repo_b, {"init", "-q"});
+    git(repo_b, {"add", "-A"});
+    git(repo_b, {"commit", "-qm", "c"});
+    git(repo_b, {"tag", "v1"});
+
+    fs::path dir1 = base() / "dag_explicit";
+    remove_tree(dir1);
+    init_project(dir1, "dag_explicit", false);
+    write_file(dir1 / "crow.toml",
+               read_file(dir1 / "crow.toml") + "\n[dependencies.b]\ngit = '" +
+                   repo_b.generic_string() +
+                   "'\ntag = \"v1\"\ndepends-on = [\"a\"]\n[dependencies.a]\ngit = '" +
+                   repo_a.generic_string() + "'\ntag = \"v1\"\n");
+    write_file(dir1 / "src" / "main.c", "#include <b.h>\nint main(void) { return b_val(); }\n");
+    build_project(dir1, false);
+    CHECK(result(dir1, "dag_explicit") == 7);
+
+    fs::path dir2 = base() / "dag_fallback";
+    remove_tree(dir2);
+    init_project(dir2, "dag_fallback", false);
+    write_file(dir2 / "crow.toml", read_file(dir2 / "crow.toml") + "\n[dependencies.a]\ngit = '" +
+                                       repo_a.generic_string() +
+                                       "'\ntag = \"v1\"\n[dependencies.b]\ngit = '" +
+                                       repo_b.generic_string() + "'\ntag = \"v1\"\n");
+    write_file(dir2 / "src" / "main.c", "#include <b.h>\nint main(void) { return b_val(); }\n");
+    build_project(dir2, false);
+    CHECK(result(dir2, "dag_fallback") == 7);
+}

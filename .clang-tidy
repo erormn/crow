@@ -1,0 +1,15 @@
+Checks: >-
+  -*,
+  bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-infinite-loop,
+  bugprone-assert-side-effect,
+  bugprone-string-constructor,
+  bugprone-unused-return-value,
+  clang-analyzer-core.*,
+  clang-analyzer-cplusplus.*,
+  clang-analyzer-deadcode.*,
+  clang-analyzer-unix.*,
+  -clang-analyzer-cplusplus.NewDeleteLeaks
+HeaderFilterRegex: '^(.*/)?src/.*'
+WarningsAsErrors: '*'

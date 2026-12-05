@@ -214,6 +214,12 @@ namespace crow::deps_detail {
     {
     }
 
+    Steps::Steps(const fs::path &log, std::function<void(const std::string &)> on_status)
+        : log_path_(log), log_(log, std::ios::binary), verbose_(false), quiet_(true), tty_(false),
+          view_(sink_, "", false, false, 80), on_status_(std::move(on_status))
+    {
+    }
+
     int Steps::attempt(const Command &command, std::string &output)
     {
         if (verbose_)
@@ -243,8 +249,10 @@ namespace crow::deps_detail {
 
     [[noreturn]] void Steps::fail(const Command &command, const std::string &what)
     {
-        view_.finish(false);
-        std::cout << error_;
+        if (!quiet_) {
+            view_.finish(false);
+            std::cout << error_;
+        }
         throw Error(what + " failed\n  Command: " + platform::command_line(command) +
                     "\n  Log: " + log_path_.string());
     }
@@ -256,6 +264,7 @@ namespace crow::deps_detail {
 
     void Steps::phase(Phase next)
     {
+        phase_ = next;
         report_.phase(next);
     }
 
@@ -264,7 +273,7 @@ namespace crow::deps_detail {
         report_.configured();
     }
 
-    void Steps::done(const std::string &label)
+    std::string Steps::done_detail() const
     {
         std::string timed = done_line(start_);
         std::string detail = "(" + timed.substr(timed.find("in "));
@@ -272,7 +281,22 @@ namespace crow::deps_detail {
             detail.pop_back();
             detail += ", " + counted(report_.warnings(), "warning") + ")";
         }
-        view_.collapse(label, detail);
+        return detail;
+    }
+
+    int Steps::warnings() const
+    {
+        return report_.warnings();
+    }
+
+    const std::string &Steps::error_output() const
+    {
+        return error_;
+    }
+
+    void Steps::done(const std::string &label)
+    {
+        view_.collapse(label, done_detail());
     }
 
     void Steps::take(const std::string &line)
@@ -285,6 +309,19 @@ namespace crow::deps_detail {
         }
         if (line.find("No rule to make target") != std::string::npos)
             seen_ += line;
+        if (on_status_) {
+            if (phase_ == Phase::configure &&
+                (line.rfind("-- ", 0) == 0 || line.rfind("checking ", 0) == 0 ||
+                 line.rfind("Checking ", 0) == 0 || line.rfind("Found ", 0) == 0 ||
+                 line.rfind("Run-time dependency ", 0) == 0 || line.rfind("Has header ", 0) == 0 ||
+                 line.rfind("Library ", 0) == 0) &&
+                line.rfind("-- Configuring", 0) != 0 && line.rfind("-- Generating", 0) != 0 &&
+                line.rfind("-- Build files", 0) != 0) {
+                on_status_("Configuring... (" + counted(++checks_, "check") + ")");
+            } else if (phase_ == Phase::build && !line.empty() && line[0] != ' ') {
+                on_status_(line);
+            }
+        }
         report_.take(line);
     }
 

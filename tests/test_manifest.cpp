@@ -182,3 +182,23 @@ TEST_CASE("valid_name and manifest reject reserved device names, control chars, 
                     Error);
     CHECK_THROWS_AS(load_manifest(manifest_with("[build]\nlibs = [\"z;evil\"]\n")), Error);
 }
+
+TEST_CASE("depends-on parses and rejects unknown, self, and circular dependencies")
+{
+    Manifest m =
+        load_manifest(manifest_with("[dependencies.a]\npath = \"a\"\n"
+                                    "[dependencies.b]\npath = \"b\"\ndepends-on = [\"a\"]\n"));
+    REQUIRE(m.deps.size() == 2);
+    CHECK(m.deps[1].depends_on == std::vector<std::string>{"a"});
+
+    CHECK_THROWS_AS(load_manifest(manifest_with(
+                        "[dependencies.a]\npath = \"a\"\ndepends-on = [\"missing\"]\n")),
+                    Error);
+    CHECK_THROWS_AS(
+        load_manifest(manifest_with("[dependencies.a]\npath = \"a\"\ndepends-on = [\"a\"]\n")),
+        Error);
+    CHECK_THROWS_AS(
+        load_manifest(manifest_with("[dependencies.a]\npath = \"a\"\ndepends-on = [\"b\"]\n"
+                                    "[dependencies.b]\npath = \"b\"\ndepends-on = [\"a\"]\n")),
+        Error);
+}

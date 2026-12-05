@@ -41,4 +41,40 @@ namespace crow {
             std::thread ticker_;
     };
 
+    class MultiTaskView {
+        public:
+            MultiTaskView(std::ostream &out, bool tty, bool color, int width);
+            ~MultiTaskView();
+            MultiTaskView(const MultiTaskView &) = delete;
+            MultiTaskView &operator=(const MultiTaskView &) = delete;
+            size_t add(const std::string &title);
+            void update(size_t id, const std::string &status_line);
+            void finish_task(size_t id, bool ok, const std::string &label,
+                             const std::string &detail);
+            void close();
+
+        private:
+            struct Row {
+                    std::string title;
+                    std::string detail;
+                    bool active = true;
+                    bool failed = false;
+            };
+
+            void stop_locked();
+            void draw_locked();
+
+            std::ostream &out_;
+            bool tty_;
+            bool color_;
+            int width_;
+            int drawn_ = 0;
+            std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+            std::vector<Row> rows_;
+            std::mutex mu_;
+            std::condition_variable cv_;
+            bool active_ = false;
+            std::thread ticker_;
+    };
+
 }

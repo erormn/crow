@@ -275,4 +275,146 @@ namespace crow {
         out_.flush();
     }
 
+    MultiTaskView::MultiTaskView(std::ostream &out, bool tty, bool color, int width)
+        : out_(out), tty_(tty), color_(color), width_(std::max(width, 20))
+    {
+        if (color_)
+            ensure_truecolor();
+        if (tty_ && color_) {
+            active_ = true;
+            ticker_ = std::thread([this]() {
+                std::unique_lock<std::mutex> lock(mu_);
+                while (!cv_.wait_for(lock, std::chrono::milliseconds(80),
+                                     [this]() { return !active_; })) {
+                    draw_locked();
+                }
+            });
+        }
+    }
+
+    MultiTaskView::~MultiTaskView()
+    {
+        close();
+    }
+
+    size_t MultiTaskView::add(const std::string &title)
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        size_t id = rows_.size();
+        rows_.push_back({clean(title, width_ - 2), "", true, false});
+        if (tty_)
+            draw_locked();
+        return id;
+    }
+
+    void MultiTaskView::update(size_t id, const std::string &status_line)
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (id >= rows_.size() || !rows_[id].active)
+            return;
+        rows_[id].detail = clean(status_line, width_ - 3);
+        if (tty_)
+            draw_locked();
+    }
+
+    void MultiTaskView::finish_task(size_t id, bool ok, const std::string &label,
+                                    const std::string &detail)
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (id >= rows_.size())
+            return;
+        if (!ok) {
+            rows_[id].failed = true;
+            rows_[id].detail = clean(detail, width_ - 3);
+            if (tty_)
+                draw_locked();
+            return;
+        }
+        rows_[id].active = false;
+        if (tty_ && drawn_) {
+            out_ << "\x1b[" << drawn_ << "A\x1b[J";
+            drawn_ = 0;
+        }
+        std::string name = clean(label, width_ - 1);
+        std::string gap(name.size() < 36 ? 36 - name.size() : 1, ' ');
+        std::string state = "done   " + detail;
+        auto name_elem = color_ ? (ftxui::text(name) | ftxui::bold) : ftxui::text(name);
+        auto state_elem =
+            color_ ? (ftxui::text(state) | ftxui::color(ftxui::Color::Green)) : ftxui::text(state);
+        auto rendered =
+            render_element(ftxui::hbox({name_elem, ftxui::text(gap), state_elem}), width_, 1);
+        if (!rendered.empty())
+            out_ << rendered[0] << '\n';
+        if (tty_)
+            draw_locked();
+        else
+            out_.flush();
+    }
+
+    void MultiTaskView::close()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            active_ = false;
+        }
+        cv_.notify_one();
+        if (ticker_.joinable())
+            ticker_.join();
+        std::lock_guard<std::mutex> lock(mu_);
+        bool any_failed = false;
+        for (const auto &r : rows_)
+            if (r.active && r.failed)
+                any_failed = true;
+        if (tty_ && drawn_ && !any_failed) {
+            out_ << "\x1b[" << drawn_ << "A\x1b[J";
+            drawn_ = 0;
+        }
+        out_.flush();
+    }
+
+    void MultiTaskView::draw_locked()
+    {
+        if (!tty_)
+            return;
+        ftxui::Elements elems;
+        size_t phase = static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                               std::chrono::steady_clock::now() - start_)
+                                               .count() /
+                                           80);
+        for (const auto &r : rows_) {
+            if (!r.active)
+                continue;
+            std::string state = r.failed ? "failed" : "running";
+            std::string title = clean(r.title, width_ - state.size() - 2);
+            size_t column = std::min<size_t>(width_ - 1, std::max<size_t>(48, title.size() + 8));
+            std::string gap(column - title.size() - state.size(), ' ');
+            auto title_elem = color_ ? (ftxui::text(title) | ftxui::bold) : ftxui::text(title);
+            auto status_elem = ftxui::text(state);
+            if (color_) {
+                status_elem = r.failed ? (ftxui::text(state) | ftxui::color(ftxui::Color::Red))
+                                       : gradient_text(state, phase);
+            }
+            elems.push_back(ftxui::hbox({title_elem, ftxui::text(gap), status_elem}));
+            if (!r.detail.empty())
+                elems.push_back(styled_line("  " + r.detail, color_));
+        }
+        if (drawn_)
+            out_ << "\x1b[" << drawn_ << 'A';
+        if (elems.empty()) {
+            if (drawn_)
+                out_ << "\x1b[J";
+            drawn_ = 0;
+            out_.flush();
+            return;
+        }
+        int total = static_cast<int>(elems.size());
+        auto rendered = render_element(ftxui::vbox(std::move(elems)), width_, total);
+        for (const auto &line : rendered)
+            out_ << "\x1b[2K" << line << '\n';
+        if (drawn_ > total)
+            out_ << "\x1b[J";
+        drawn_ = total;
+        out_.flush();
+    }
+
 }

@@ -115,3 +115,21 @@ TEST_CASE("running status uses an animated yellow gradient when color is enabled
     size_t second = text.find("\x1b[38;2;", first + 10);
     CHECK(second != std::string::npos);
 }
+
+TEST_CASE("MultiTaskView tracks and collapses multiple concurrent tasks")
+{
+    std::ostringstream out;
+    MultiTaskView view(out, false, false, 80);
+    size_t a = view.add("[1/2] zlib");
+    size_t b = view.add("[2/2] fmt");
+    view.update(a, "Configuring...");
+    view.update(b, "Compiling...");
+    view.finish_task(a, true, "[1/2] zlib v1.3.1", "(in 0.5s)");
+    view.finish_task(b, true, "[2/2] fmt 10.2.1", "(in 0.7s)");
+    view.close();
+    std::string text = out.str();
+    CHECK(text.find("[1/2] zlib v1.3.1") != std::string::npos);
+    CHECK(text.find("done   (in 0.5s)") != std::string::npos);
+    CHECK(text.find("[2/2] fmt 10.2.1") != std::string::npos);
+    CHECK(text.find("done   (in 0.7s)") != std::string::npos);
+}

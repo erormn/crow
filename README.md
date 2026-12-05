@@ -97,6 +97,7 @@ tag = "v1.3.1"
 # optional overrides:
 # build-system = "cmake"        # cmake | meson | autotools | make | sources | none
 # configure-args = []
+# depends-on = ["other-dep"]
 # build-args = []
 # libs = ["z"]
 # include-dirs = ["include"]

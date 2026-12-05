@@ -34,7 +34,7 @@ namespace crow::deps_detail {
 
         void build_sources(const Dependency &dep, const fs::path &work, const fs::path &prefix,
                            const std::vector<fs::path> &earlier, const std::string &cc,
-                           bool release, Steps &steps)
+                           bool release, Steps &steps, unsigned int jobs)
         {
             std::vector<fs::path> srcs = collect_c_sources(work);
             if (srcs.empty())
@@ -79,7 +79,10 @@ namespace crow::deps_detail {
             write_file(build / "build.ninja", ninja);
 
             steps.phase(Phase::build);
-            steps.run({{"ninja", "-f", (build / "build.ninja").generic_string()}, work, {}},
+            steps.run({{"ninja", "-f", (build / "build.ninja").generic_string(), "-j",
+                        std::to_string(jobs)},
+                       work,
+                       {}},
                       "building " + dep.name);
             steps.phase(Phase::install);
             install_headers(work, prefix);
@@ -90,8 +93,11 @@ namespace crow::deps_detail {
     void build_one(const Dependency &dep, const std::string &system, const fs::path &work,
                    const fs::path &prefix, const std::vector<fs::path> &earlier,
                    const std::string &cc, const std::string &toolchain_file,
-                   const BuildConfig &build_cfg, bool release, Steps &steps)
+                   const BuildConfig &build_cfg, bool release, Steps &steps, unsigned int jobs)
     {
+        unsigned int effective_jobs = jobs > 0 ? jobs : std::thread::hardware_concurrency();
+        if (effective_jobs == 0)
+            effective_jobs = 4;
         std::string what = "building " + dep.name;
         std::string to = prefix.generic_string();
         std::string paths, cpp, ld, pc_paths;
@@ -106,7 +112,7 @@ namespace crow::deps_detail {
         };
 
         if (system == "sources") {
-            build_sources(dep, work, prefix, earlier, cc, release, steps);
+            build_sources(dep, work, prefix, earlier, cc, release, steps, effective_jobs);
             return;
         }
 
@@ -179,7 +185,10 @@ namespace crow::deps_detail {
             }
             steps.configured();
             steps.phase(Phase::build);
-            Command compile{{"cmake", "--build", build.generic_string()}, {}, {}};
+            Command compile{{"cmake", "--build", build.generic_string(), "--parallel",
+                             std::to_string(effective_jobs)},
+                            {},
+                            {}};
             if (!dep.build_args.empty()) {
                 compile.argv.push_back("--");
                 add(compile, dep.build_args);
@@ -278,7 +287,10 @@ namespace crow::deps_detail {
             }
             steps.configured();
             steps.phase(Phase::build);
-            Command compile{{"meson", "compile", "-C", build.generic_string()}, {}, menv};
+            Command compile{{"meson", "compile", "-C", build.generic_string(), "-j",
+                             std::to_string(effective_jobs)},
+                            {},
+                            menv};
             add(compile, dep.build_args);
             steps.run(compile, what);
             steps.phase(Phase::install);
@@ -308,10 +320,6 @@ namespace crow::deps_detail {
         if ((to + paths).find('$') != std::string::npos)
             throw Error(what + " failed: Make and Autotools cannot build under a path "
                                "containing '$'; move the project");
-
-        unsigned int jobs = std::thread::hardware_concurrency();
-        if (jobs == 0)
-            jobs = 4;
 
         std::map<std::string, std::string> env = platform::unix_environment();
         env["CPPFLAGS"] = cpp;
@@ -347,7 +355,8 @@ namespace crow::deps_detail {
             steps.phase(Phase::build);
         }
 
-        Command make{{platform::unix_tool("make"), "-j" + std::to_string(jobs)}, work, env};
+        Command make{
+            {platform::unix_tool("make"), "-j" + std::to_string(effective_jobs)}, work, env};
         if (system == "make") {
             add(make, tools);
             add(make, dep.configure_args);
@@ -357,7 +366,7 @@ namespace crow::deps_detail {
         std::string make_out;
         if (steps.attempt(make, make_out) != 0) {
             if (system == "make" && dep.build_system.empty() && !collect_c_sources(work).empty()) {
-                build_sources(dep, work, prefix, earlier, cc, release, steps);
+                build_sources(dep, work, prefix, earlier, cc, release, steps, effective_jobs);
                 return;
             }
             steps.fail(make, what);

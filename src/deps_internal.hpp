@@ -6,6 +6,8 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -26,6 +28,7 @@ namespace crow::deps_detail {
     class Steps {
         public:
             Steps(const std::string &title, const fs::path &log, bool verbose);
+            Steps(const fs::path &log, std::function<void(const std::string &)> on_status);
             int attempt(const Command &command, std::string &output);
             void run(const Command &command, const std::string &what);
             [[noreturn]] void fail(const Command &command, const std::string &what);
@@ -33,6 +36,9 @@ namespace crow::deps_detail {
             void phase(Phase next);
             void configured();
             void done(const std::string &label);
+            int warnings() const;
+            const std::string &error_output() const;
+            std::string done_detail() const;
 
         private:
             void take(const std::string &line);
@@ -40,8 +46,13 @@ namespace crow::deps_detail {
             fs::path log_path_;
             std::ofstream log_;
             bool verbose_;
+            bool quiet_ = false;
             bool tty_;
+            std::ostringstream sink_;
             TaskView view_;
+            std::function<void(const std::string &)> on_status_;
+            Phase phase_ = Phase::configure;
+            int checks_ = 0;
             std::string error_;
             std::string seen_;
             int error_lines_ = 0;
@@ -52,6 +63,6 @@ namespace crow::deps_detail {
     void build_one(const Dependency &dep, const std::string &system, const fs::path &work,
                    const fs::path &prefix, const std::vector<fs::path> &earlier,
                    const std::string &cc, const std::string &toolchain_file,
-                   const BuildConfig &build_cfg, bool release, Steps &steps);
+                   const BuildConfig &build_cfg, bool release, Steps &steps, unsigned int jobs = 0);
 
 }
