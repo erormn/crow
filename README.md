@@ -2,10 +2,8 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/erorndev/crow/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/erorndev/crow/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/erorndev/crow?style=for-the-badge&logo=github&logoColor=white)](https://github.com/erorndev/crow/releases/latest)
-[![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/erorndev/crow?style=for-the-badge&label=scorecard)](https://scorecard.dev/viewer/?uri=github.com/erorndev/crow)
 [![License](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg?style=for-the-badge)](LICENSE)
 
-![C](https://img.shields.io/badge/c-%2300599C.svg?style=for-the-badge&logo=c&logoColor=white)
 ![C++](https://img.shields.io/badge/c++-%2300599C.svg?style=for-the-badge&logo=c%2B%2B&logoColor=white)
 ![CMake](https://img.shields.io/badge/CMake-%23008FBA.svg?style=for-the-badge&logo=cmake&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)
