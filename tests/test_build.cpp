@@ -275,3 +275,36 @@ TEST_CASE("lib with bin target keeps bin exe and rejects escaping output path")
                                   "[build]\noutput = \"../escape.exe\"\n");
     CHECK_THROWS_AS(build_project(dir, false), Error);
 }
+
+TEST_CASE("check_project verifies syntax without linking")
+{
+    fs::path dir = project("checkonly", false);
+    check_project(dir, false);
+    CHECK(fs::is_regular_file(dir / "target" / "debug" / "check.ninja"));
+
+    write_file(dir / "src" / "main.c", "int main(void) { return missing_symbol; }\n");
+    CHECK_THROWS_AS(check_project(dir, false), Error);
+}
+
+TEST_CASE("dependency_tree formats local, system, and locked dependencies")
+{
+    fs::path dir = project("deptree", false);
+    fs::path sub = dir / "sub";
+    fs::create_directories(dir / "src");
+    fs::create_directories(sub / "src");
+    write_file(sub / "crow.toml",
+               "[package]\nname = \"sub\"\ntype = \"lib\"\n"
+               "[dependencies.fmt]\ngit = \"https://example.com/fmt.git\"\ntag = \"10.2.1\"\n");
+    write_file(dir / "crow.toml",
+               "[package]\nname = \"app\"\nversion = \"0.1.0\"\ntype = \"bin\"\n"
+               "[dependencies.sub]\npath = \"sub\"\n"
+               "[dependencies.zlib]\ngit = \"https://example.com/zlib.git\"\ntag = \"v1.3.1\"\n");
+    write_file(dir / "crow.lock", "[zlib]\nsource = \"https://example.com/zlib.git\"\n"
+                                  "ref = \"v1.3.1\"\nresolved = \"abcdef1234567890\"\n");
+
+    std::string tree = dependency_tree(dir);
+    CHECK(tree.find("app\n") != std::string::npos);
+    CHECK(tree.find("├── sub (path: sub)\n") != std::string::npos);
+    CHECK(tree.find("│   └── fmt 10.2.1\n") != std::string::npos);
+    CHECK(tree.find("└── zlib v1.3.1 [rev: abcdef123456]\n") != std::string::npos);
+}

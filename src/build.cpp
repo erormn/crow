@@ -1,5 +1,6 @@
 #include "build.hpp"
 #include "deps.hpp"
+#include "fetch.hpp"
 #include "manifest.hpp"
 #include "platform/platform.hpp"
 #include "process.hpp"
@@ -935,5 +936,222 @@ namespace crow {
         std::cout << paint("  " + (passed == total ? done_line(start) : failed_line(start)), color)
                   << '\n';
         return passed == total ? 0 : 1;
+    }
+
+    void check_project(const std::filesystem::path &root, bool release, bool verbose)
+    {
+        check_project(root, BuildOptions{release, verbose, "", {}, false, false});
+    }
+
+    void check_project(const std::filesystem::path &root, const BuildOptions &options)
+    {
+        namespace fs = std::filesystem;
+        bool release = options.release;
+        bool verbose = options.verbose;
+        Manifest m = load_manifest(root / "crow.toml");
+        resolve_features(m, options.features, options.no_default_features, options.all_features);
+
+        std::vector<BinTarget> bins = discover_bins(root, m);
+        std::set<fs::path> bin_paths = collect_bin_paths(bins);
+        std::vector<fs::path> sources = expand_sources(root, m.build.sources);
+        std::vector<fs::path> default_sources;
+        for (const auto &s : sources) {
+            if (!bin_paths.count(s.lexically_normal()) && !is_rc(s) && !is_asm(s))
+                default_sources.push_back(s);
+        }
+
+        if (default_sources.empty() && bins.empty())
+            throw Error(m.build.sources.empty() ? "no source files under src/"
+                                                : "no source files matched [build].sources");
+
+        auto start = std::chrono::steady_clock::now();
+        DepsResult deps = build_deps(root, m, release, verbose);
+
+        std::string cc = resolve_cc(m);
+        std::string cxx = resolve_cxx(m);
+        const ProfileConfig &prof = release ? m.release_profile : m.debug_profile;
+        std::string opt =
+            !prof.opt_level.empty() ? ("-O" + prof.opt_level) : (release ? "-O2" : "-g -O0");
+        std::string common_flags = opt + " -Iinclude -Isrc";
+        for (const auto &dir : m.build.include_dirs)
+            common_flags += " " + dollars(platform::command_line({{"-I" + dir}, {}, {}}));
+        for (const auto &def : m.build.defines)
+            common_flags += " " + dollars(platform::command_line({{"-D" + def}, {}, {}}));
+        for (const auto &dir : deps.include_dirs) {
+            reject_control_chars(dir.generic_string(), "dependency include dir");
+            common_flags +=
+                " " + dollars(platform::command_line({{"-I" + dir.generic_string()}, {}, {}}));
+        }
+        for (const auto &def : deps.defines) {
+            reject_control_chars(def, "dependency define");
+            common_flags += " " + dollars(platform::command_line({{"-D" + def}, {}, {}}));
+        }
+
+        std::string c_extra, cxx_extra;
+        for (const auto &flag : platform::default_cxx_flags())
+            cxx_extra += " " + dollars(platform::command_line({{flag}, {}, {}}));
+        for (const auto &flag : m.build.cflags)
+            c_extra += " " + dollars(platform::command_line({{flag}, {}, {}}));
+        for (const auto &flag : m.build.cxxflags)
+            cxx_extra += " " + dollars(platform::command_line({{flag}, {}, {}}));
+        for (const auto &flag : prof.cflags) {
+            std::string f = " " + dollars(platform::command_line({{flag}, {}, {}}));
+            c_extra += f;
+            cxx_extra += f;
+        }
+
+        std::string ninja = "cc = " + dollars(platform::command_line({{cc}, {}, {}})) + "\n";
+        ninja += "cxx = " + dollars(platform::command_line({{cxx}, {}, {}})) + "\n";
+        ninja += "cflags = -std=" + m.c_standard + " " + common_flags + c_extra + "\n";
+        ninja += "cxxflags = -std=" + m.cpp_standard + " " + common_flags + cxx_extra + "\n";
+        ninja += "\n"
+                 "rule check_cc\n"
+                 "  command = $cc -fsyntax-only $cflags $extra_cflags $in\n"
+                 "  description = Checking $in\n"
+                 "\n"
+                 "rule check_cxx\n"
+                 "  command = $cxx -fsyntax-only $cxxflags $extra_cxxflags $in\n"
+                 "  description = Checking $in\n"
+                 "\n";
+
+        fs::path outdir = fs::path("target") / (release ? "release" : "debug");
+        std::set<std::string> seen;
+        auto add_check = [&](const fs::path &source, const std::string &extra_c,
+                             const std::string &extra_cxx) {
+            std::string in = source.generic_string();
+            if (!seen.insert(in).second)
+                return;
+            std::string out = escape((outdir / "check" / source).generic_string() + ".chk");
+            std::string rule = is_cpp(source) ? "check_cxx" : "check_cc";
+            ninja += "build " + out + ": " + rule + " " + escape(in) + "\n";
+            if (!extra_c.empty())
+                ninja += "  extra_cflags =" + extra_c + "\n";
+            if (!extra_cxx.empty())
+                ninja += "  extra_cxxflags =" + extra_cxx + "\n";
+        };
+
+        for (const auto &s : default_sources)
+            add_check(s, "", "");
+
+        for (const auto &b : bins) {
+            std::vector<fs::path> bin_sources;
+            if (!b.sources.empty()) {
+                bin_sources = expand_sources(root, b.sources);
+            } else if (!b.path.empty()) {
+                fs::path bp(b.path);
+                if (!fs::is_regular_file(root / bp))
+                    throw Error("binary '" + b.name + "': source file not found: " + b.path);
+                bin_sources.push_back(bp);
+            }
+            std::string extra_common;
+            for (const auto &dir : b.include_dirs)
+                extra_common += " " + dollars(platform::command_line({{"-I" + dir}, {}, {}}));
+            for (const auto &def : b.defines)
+                extra_common += " " + dollars(platform::command_line({{"-D" + def}, {}, {}}));
+            std::string extra_c = extra_common;
+            for (const auto &flag : b.cflags)
+                extra_c += " " + dollars(platform::command_line({{flag}, {}, {}}));
+            std::string extra_cxx = extra_common;
+            for (const auto &flag : b.cxxflags)
+                extra_cxx += " " + dollars(platform::command_line({{flag}, {}, {}}));
+            for (const auto &s : bin_sources) {
+                if (!is_rc(s) && !is_asm(s))
+                    add_check(s, extra_c, extra_cxx);
+            }
+        }
+
+        fs::path file = outdir / "check.ninja";
+        write_file(root / file, ninja);
+
+        Command compile{{"ninja", "-f", file.generic_string()}, root, {}};
+        if (verbose) {
+            compile.argv.push_back("-v");
+            std::cout << platform::command_line(compile) << std::endl;
+            run_checked(compile, {}, "checking " + m.name);
+            return;
+        }
+        bool tty = platform::is_terminal();
+        bool color = tty && platform::environment_variable("NO_COLOR").empty();
+        std::string profile = release ? "release" : "debug";
+        TaskView view(std::cout, "[check] " + m.name + " (" + profile + ")", tty, color,
+                      platform::terminal_width());
+        NinjaReport report(view);
+        int code = run_piped(compile, [&](const std::string &chunk) { report.feed(chunk); });
+        report.flush();
+        std::string summary = "Checked " + counted(report.units(), "file") + ", " +
+                              counted(report.warnings(), "warning");
+        if (code != 0) {
+            std::string tail = report.diagnostics();
+            if (tail.empty())
+                view.summary({summary, failed_line(start)});
+            else
+                view.summary({summary, failed_line(start), tail});
+            view.finish(false);
+            throw Error("check failed");
+        }
+        view.summary({summary, done_line(start)});
+        view.finish(true);
+    }
+
+    namespace {
+
+        void format_dep_tree(const std::filesystem::path &root, const Manifest &m, const Lock &lock,
+                             const std::string &prefix, std::set<std::string> &visited,
+                             std::string &out)
+        {
+            namespace fs = std::filesystem;
+            for (size_t i = 0; i < m.deps.size(); ++i) {
+                const auto &dep = m.deps[i];
+                bool last = (i + 1 == m.deps.size());
+                out += prefix + (last ? "└── " : "├── ") + dep.name;
+                if (!dep.path.empty()) {
+                    out += " (path: " + dep.path + ")\n";
+                    fs::path dep_root = root / dep.path;
+                    std::error_code ec;
+                    fs::path canon = fs::weakly_canonical(dep_root, ec);
+                    std::string key = ec ? dep_root.generic_string() : canon.generic_string();
+                    if (fs::is_regular_file(dep_root / "crow.toml") && visited.insert(key).second) {
+                        Manifest sub = load_manifest(dep_root / "crow.toml");
+                        Lock sub_lock = fs::is_regular_file(dep_root / "crow.lock")
+                                            ? load_lock(dep_root / "crow.lock")
+                                            : Lock{};
+                        format_dep_tree(dep_root, sub, sub_lock, prefix + (last ? "    " : "│   "),
+                                        visited, out);
+                    }
+                    continue;
+                }
+                if (!dep.tag.empty())
+                    out += " " + dep.tag;
+                else if (!dep.rev.empty())
+                    out += " (" + dep.rev.substr(0, std::min<size_t>(dep.rev.size(), 12)) + ")";
+
+                auto it = lock.find(dep.name);
+                if (it != lock.end() && !it->second.resolved.empty()) {
+                    std::string r = it->second.resolved;
+                    if (r.size() > 12)
+                        r = r.substr(0, 12);
+                    out += " [" +
+                           (dep.url.empty() ? std::string("rev: ") : std::string("sha256: ")) + r +
+                           "]";
+                }
+                out += "\n";
+            }
+        }
+
+    }
+
+    std::string dependency_tree(const std::filesystem::path &root)
+    {
+        namespace fs = std::filesystem;
+        Manifest m = load_manifest(root / "crow.toml");
+        Lock lock =
+            fs::is_regular_file(root / "crow.lock") ? load_lock(root / "crow.lock") : Lock{};
+        std::string out = m.name + "\n";
+        std::set<std::string> visited;
+        std::error_code ec;
+        fs::path canon = fs::weakly_canonical(root, ec);
+        visited.insert(ec ? root.generic_string() : canon.generic_string());
+        format_dep_tree(root, m, lock, "", visited, out);
+        return out;
     }
 }

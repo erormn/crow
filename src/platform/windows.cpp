@@ -11,6 +11,8 @@
 #include <vector>
 #include <windows.h>
 
+#include <shellapi.h>
+
 namespace crow {
     namespace {
 
@@ -455,6 +457,12 @@ namespace crow {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
             return (int)code;
+        }
+
+        void open_path(const std::filesystem::path &path)
+        {
+            std::wstring target = path.wstring();
+            ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
 
     }

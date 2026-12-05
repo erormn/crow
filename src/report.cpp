@@ -66,10 +66,10 @@ namespace crow {
                       text.find("0 warnings") == std::string::npos))
                 code = "33";
             else if (text.rfind("Configuring", 0) == 0 || text.rfind("Compiling ", 0) == 0 ||
-                     text.rfind("Assembling ", 0) == 0 || text.rfind("Generating ", 0) == 0 ||
-                     text.rfind("Linking ", 0) == 0 || text.rfind("Archiving ", 0) == 0 ||
-                     text.rfind("Command:", 0) == 0 || text.rfind("Log:", 0) == 0 ||
-                     text.rfind("(", 0) == 0)
+                     text.rfind("Checking ", 0) == 0 || text.rfind("Assembling ", 0) == 0 ||
+                     text.rfind("Generating ", 0) == 0 || text.rfind("Linking ", 0) == 0 ||
+                     text.rfind("Archiving ", 0) == 0 || text.rfind("Command:", 0) == 0 ||
+                     text.rfind("Log:", 0) == 0 || text.rfind("(", 0) == 0)
                 code = "90";
             return std::string("\x1b[") + code + "m" + single + "\x1b[0m";
         };
@@ -277,7 +277,7 @@ namespace crow {
         size_t used = 0;
         if (parse_ninja_progress(line, current, total, used)) {
             std::string what = line.substr(used);
-            if (what.rfind("Compiling ", 0) == 0)
+            if (what.rfind("Compiling ", 0) == 0 || what.rfind("Checking ", 0) == 0)
                 ++units_;
             view_.line("(" + std::to_string(current) + "/" + std::to_string(total) + ") " + what);
             return;

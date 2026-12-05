@@ -48,8 +48,10 @@ namespace crow {
 
         Json options = parse_json(introspect_json);
         std::vector<std::string> out;
-        for (const auto &opt : options.as_array()) {
-            std::string name = opt.get("name").as_string();
+        if (!options.is_array())
+            return out;
+        for (const auto &opt : options) {
+            std::string name = json_string(json_field(opt, "name"));
             if (name.empty() || keep.count(name))
                 continue;
             std::vector<std::string> parts = split_option(name);
@@ -63,11 +65,11 @@ namespace crow {
             }
             if (is_negated || !is_extra)
                 continue;
-            std::string type = opt.get("type").as_string();
-            const Json &value = opt.get("value");
-            if (type == "boolean" && value.as_bool(false))
+            std::string type = json_string(json_field(opt, "type"));
+            const Json &value = json_field(opt, "value");
+            if (type == "boolean" && json_bool(value, false))
                 out.push_back("-D" + name + "=false");
-            else if (type == "feature" && value.as_string() == "enabled")
+            else if (type == "feature" && json_string(value) == "enabled")
                 out.push_back("-D" + name + "=disabled");
         }
         return out;
@@ -84,13 +86,18 @@ namespace crow {
         };
         std::vector<std::filesystem::path> out;
         Json targets = parse_json(targets_json);
-        for (const auto &t : targets.as_array()) {
-            if (t.get("type").as_string() != "static library")
+        if (!targets.is_array())
+            return out;
+        for (const auto &t : targets) {
+            if (json_string(json_field(t, "type")) != "static library")
                 continue;
-            if (is_extra_name(t.get("name").as_string()))
+            if (is_extra_name(json_string(json_field(t, "name"))))
                 continue;
-            for (const auto &f : t.get("filename").as_array()) {
-                std::string p = f.as_string();
+            const Json &filenames = json_field(t, "filename");
+            if (!filenames.is_array())
+                continue;
+            for (const auto &f : filenames) {
+                std::string p = json_string(f);
                 if (!p.empty())
                     out.emplace_back(p);
             }

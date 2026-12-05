@@ -33,5 +33,6 @@ namespace crow::platform {
     void set_environment(const char *name, const std::string &value);
     std::uintmax_t remove_tree(const std::filesystem::path &path,
                                std::function<void(std::uintmax_t, std::uintmax_t)> progress = {});
+    void open_path(const std::filesystem::path &path);
     int spawn(const Command &, std::ostream *sink, bool merge_stderr);
 }

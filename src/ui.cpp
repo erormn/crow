@@ -3,10 +3,24 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/color.hpp>
+#include <ftxui/screen/screen.hpp>
+#include <ftxui/screen/terminal.hpp>
+#include <mutex>
 
 namespace crow {
 
     namespace {
+
+        std::once_flag color_init_flag;
+
+        void ensure_truecolor()
+        {
+            std::call_once(color_init_flag, []() {
+                ftxui::Terminal::SetColorSupport(ftxui::Terminal::Color::TrueColor);
+            });
+        }
 
         std::string clean(const std::string &text, size_t width)
         {
@@ -34,21 +48,70 @@ namespace crow {
             return out;
         }
 
-        std::string yellow_gradient(const std::string &text, size_t phase)
+        ftxui::Element styled_line(const std::string &single, bool color)
+        {
+            if (!color || single.empty())
+                return ftxui::text(single);
+            size_t start = single.find_first_not_of(' ');
+            std::string trimmed = start == std::string::npos ? "" : single.substr(start);
+            if (trimmed.rfind("[", 0) == 0 && single[0] == '[')
+                return ftxui::text(single) | ftxui::bold;
+            if (trimmed.rfind("Done", 0) == 0)
+                return ftxui::text(single) | ftxui::color(ftxui::Color::Green);
+            if (trimmed.rfind("Failed", 0) == 0 || trimmed.rfind("error", 0) == 0)
+                return ftxui::text(single) | ftxui::color(ftxui::Color::Red);
+            if (trimmed.find("warning:") != std::string::npos ||
+                (trimmed.find("warning") != std::string::npos &&
+                 trimmed.find("0 warnings") == std::string::npos))
+                return ftxui::text(single) | ftxui::color(ftxui::Color::Yellow);
+            if (trimmed.rfind("Configuring", 0) == 0 || trimmed.rfind("Compiling ", 0) == 0 ||
+                trimmed.rfind("Checking ", 0) == 0 || trimmed.rfind("Assembling ", 0) == 0 ||
+                trimmed.rfind("Generating ", 0) == 0 || trimmed.rfind("Linking ", 0) == 0 ||
+                trimmed.rfind("Archiving ", 0) == 0 || trimmed.rfind("Command:", 0) == 0 ||
+                trimmed.rfind("Log:", 0) == 0 || trimmed.rfind("(", 0) == 0)
+                return ftxui::text(single) | ftxui::color(ftxui::Color::GrayDark);
+            return ftxui::text(single) | ftxui::color(ftxui::Color::Cyan);
+        }
+
+        ftxui::Element gradient_text(const std::string &text, size_t phase)
         {
             static const int palette[7][3] = {
                 {170, 120, 20},  {205, 155, 30}, {235, 190, 50}, {255, 225, 85},
                 {255, 245, 150}, {255, 225, 85}, {215, 165, 35},
             };
             constexpr size_t n = 7;
-            std::string out;
+            ftxui::Elements parts;
+            parts.reserve(text.size());
             for (size_t i = 0; i < text.size(); ++i) {
                 const int *c = palette[(i + n - (phase % n)) % n];
-                out += "\x1b[38;2;" + std::to_string(c[0]) + ";" + std::to_string(c[1]) + ";" +
-                       std::to_string(c[2]) + "m" + text[i];
+                parts.push_back(ftxui::text(std::string(1, text[i])) |
+                                ftxui::color(ftxui::Color::RGB(c[0], c[1], c[2])));
             }
-            out += "\x1b[0m";
-            return out;
+            return ftxui::hbox(std::move(parts));
+        }
+
+        std::vector<std::string> render_element(ftxui::Element elem, int width, int height)
+        {
+            auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(width),
+                                                ftxui::Dimension::Fixed(height));
+            ftxui::Render(screen, elem);
+            std::string raw = screen.ToString();
+            std::vector<std::string> lines;
+            size_t pos = 0;
+            while (pos <= raw.size()) {
+                size_t next = raw.find('\n', pos);
+                std::string line =
+                    next == std::string::npos ? raw.substr(pos) : raw.substr(pos, next - pos);
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+                    line.pop_back();
+                lines.push_back(std::move(line));
+                if (next == std::string::npos)
+                    break;
+                pos = next + 1;
+            }
+            while (lines.size() > static_cast<size_t>(height))
+                lines.pop_back();
+            return lines;
         }
 
     }
@@ -56,6 +119,8 @@ namespace crow {
     TaskView::TaskView(std::ostream &out, std::string title, bool tty, bool color, int width)
         : out_(out), title_(std::move(title)), tty_(tty), color_(color), width_(std::max(width, 20))
     {
+        if (color_)
+            ensure_truecolor();
         if (tty_)
             draw("running", "33");
         if (tty_ && color_) {
@@ -152,15 +217,18 @@ namespace crow {
         std::string name = clean(label, width_ - 1);
         std::string gap(name.size() < 36 ? 36 - name.size() : 1, ' ');
         std::string state = "done   " + detail;
-        if (color_)
-            out_ << "\x1b[1m" << name << "\x1b[0m" << gap << "\x1b[32m" << state << "\x1b[0m\n";
-        else
-            out_ << name << gap << state << '\n';
+        auto name_elem = color_ ? (ftxui::text(name) | ftxui::bold) : ftxui::text(name);
+        auto state_elem =
+            color_ ? (ftxui::text(state) | ftxui::color(ftxui::Color::Green)) : ftxui::text(state);
+        auto rendered =
+            render_element(ftxui::hbox({name_elem, ftxui::text(gap), state_elem}), width_, 1);
+        if (!rendered.empty())
+            out_ << rendered[0] << '\n';
         drawn_ = 0;
         out_.flush();
     }
 
-    void TaskView::draw(const char *status, const char *code)
+    void TaskView::draw(const char *status, const char *)
     {
         if (tty_ && drawn_)
             out_ << "\x1b[" << drawn_ << 'A';
@@ -170,28 +238,37 @@ namespace crow {
         size_t column = std::min<size_t>(width_ - 1, std::max<size_t>(48, title.size() + 8));
         std::string gap(column - title.size() - state.size(), ' ');
 
-        out_ << erase;
+        ftxui::Element title_elem =
+            color_ ? (ftxui::text(title) | ftxui::bold) : ftxui::text(title);
+        ftxui::Element status_elem = ftxui::text(state);
         if (color_) {
-            size_t phase =
-                static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                        std::chrono::steady_clock::now() - start_)
-                                        .count() /
-                                    80);
-            std::string rendered = state == "running"
-                                       ? yellow_gradient(state, phase)
-                                       : (std::string("\x1b[") + code + 'm' + state + "\x1b[0m");
-            out_ << "\x1b[1m" << title << "\x1b[0m" << gap << rendered << '\n';
-        } else {
-            out_ << title << gap << state << '\n';
+            if (state == "running") {
+                size_t phase =
+                    static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now() - start_)
+                                            .count() /
+                                        80);
+                status_elem = gradient_text(state, phase);
+            } else if (state == "done") {
+                status_elem = ftxui::text(state) | ftxui::color(ftxui::Color::Green);
+            } else {
+                status_elem = ftxui::text(state) | ftxui::color(ftxui::Color::Red);
+            }
         }
 
+        ftxui::Elements rows;
+        rows.push_back(ftxui::hbox({title_elem, ftxui::text(gap), status_elem}));
         size_t body = std::max<size_t>(tail_.size(), 2);
         for (size_t i = 0; i < body; ++i) {
-            out_ << erase;
             if (i < tail_.size())
-                out_ << paint("  " + tail_[i], color_);
-            out_ << '\n';
+                rows.push_back(styled_line("  " + tail_[i], color_));
+            else
+                rows.push_back(ftxui::text(""));
         }
+
+        auto rendered = render_element(ftxui::vbox(std::move(rows)), width_, 1 + (int)body);
+        for (const auto &line : rendered)
+            out_ << erase << line << '\n';
         if (tty_ && drawn_ > (int)body + 1)
             out_ << "\x1b[J";
         drawn_ = (int)body + 1;

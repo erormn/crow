@@ -1,5 +1,6 @@
 #include "build.hpp"
 #include "cmake.hpp"
+#include "doc.hpp"
 #include "fetch.hpp"
 #include "init.hpp"
 #include "manifest.hpp"
@@ -59,8 +60,13 @@ namespace {
                "                [--no-default-features] [--all-features] [-- args]\n"
                "       crow test [--release] [--verbose] [--features <f1,f2>]\n"
                "                 [--no-default-features] [--all-features] [filter]\n"
+               "       crow check [--release] [--verbose] [--features <f1,f2>]\n"
+               "                  [--no-default-features] [--all-features]\n"
+               "       crow tree\n"
+               "       crow doc [--open]\n"
                "       crow clean\n"
-               "       crow update [name]\n";
+               "       crow update [name]\n"
+               "       crow --version\n";
         return 2;
     }
 
@@ -70,6 +76,46 @@ namespace {
         if (args.empty())
             return usage();
         const std::string &command = args[0];
+        if (command == "--version" || command == "-V") {
+            std::cout << "crow " << CROW_VERSION << '\n';
+            return 0;
+        }
+        if (command == "tree") {
+            if (args.size() > 1)
+                return usage();
+            std::cout << crow::dependency_tree(fs::current_path());
+            return 0;
+        }
+        if (command == "doc") {
+            bool open = false;
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--open")
+                    open = true;
+                else
+                    return usage();
+            }
+            crow::doc_project(fs::current_path(), open);
+            return 0;
+        }
+        if (command == "check") {
+            crow::BuildOptions options;
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--release")
+                    options.release = true;
+                else if (args[i] == "--verbose")
+                    options.verbose = true;
+                else if (args[i] == "--no-default-features")
+                    options.no_default_features = true;
+                else if (args[i] == "--all-features")
+                    options.all_features = true;
+                else if (args[i] == "--features" && i + 1 < args.size())
+                    parse_feature_list(args[++i], options.features);
+                else
+                    return usage();
+            }
+            crow::check_project(fs::current_path(), options);
+            return 0;
+        }
 
         if (command == "init") {
             std::string name;

@@ -230,10 +230,13 @@ namespace crow {
             if (!fs::exists(p))
                 continue;
             Json root = parse_json(read_file(p));
-            for (const auto &item : root.get("configurePresets").as_array()) {
-                std::string name = item.get("name").as_string();
-                if (!name.empty())
-                    presets[name] = item;
+            const Json &configure_presets = json_field(root, "configurePresets");
+            if (configure_presets.is_array()) {
+                for (const auto &item : configure_presets) {
+                    std::string name = json_string(json_field(item, "name"));
+                    if (!name.empty())
+                        presets[name] = item;
+                }
             }
         }
         if (presets.find(preset_name) == presets.end())
@@ -247,20 +250,23 @@ namespace crow {
             auto it = presets.find(name);
             if (it == presets.end())
                 return;
-            const Json &inherits = it->second.get("inherits");
+            const Json &inherits = json_field(it->second, "inherits");
             if (inherits.is_string())
-                collect(inherits.as_string());
+                collect(json_string(inherits));
             else if (inherits.is_array())
-                for (const auto &parent : inherits.as_array())
+                for (const auto &parent : inherits)
                     if (parent.is_string())
-                        collect(parent.as_string());
+                        collect(json_string(parent));
 
-            for (const auto &[key, val] : it->second.get("cacheVariables").as_object()) {
-                const Json &v = val.is_object() ? val.get("value") : val;
-                if (v.is_string())
-                    vars[key] = v.as_string();
-                else if (v.is_bool())
-                    vars[key] = v.as_bool() ? "ON" : "OFF";
+            const Json &cache_vars = json_field(it->second, "cacheVariables");
+            if (cache_vars.is_object()) {
+                for (const auto &[key, val] : cache_vars.items()) {
+                    const Json &v = val.is_object() ? json_field(val, "value") : val;
+                    if (v.is_string())
+                        vars[key] = json_string(v);
+                    else if (v.is_boolean())
+                        vars[key] = json_bool(v) ? "ON" : "OFF";
+                }
             }
         };
         collect(preset_name);
@@ -295,10 +301,13 @@ namespace crow {
         std::sort(indices.begin(), indices.end());
         Json index = parse_json(read_file(indices.back()));
         std::string codemodel_file;
-        for (const auto &obj : index.get("objects").as_array()) {
-            if (obj.get("kind").as_string() == "codemodel") {
-                codemodel_file = obj.get("jsonFile").as_string();
-                break;
+        const Json &objects = json_field(index, "objects");
+        if (objects.is_array()) {
+            for (const auto &obj : objects) {
+                if (json_string(json_field(obj, "kind")) == "codemodel") {
+                    codemodel_file = json_string(json_field(obj, "jsonFile"));
+                    break;
+                }
             }
         }
         if (codemodel_file.empty() || !is_within(reply, reply / codemodel_file) ||
@@ -306,8 +315,8 @@ namespace crow {
             return out;
 
         Json codemodel = parse_json(read_file(reply / codemodel_file));
-        const auto &configs = codemodel.get("configurations").as_array();
-        if (configs.empty())
+        const Json &configs = json_field(codemodel, "configurations");
+        if (!configs.is_array() || configs.empty())
             return out;
 
         auto is_extra_name = [](const std::string &s) {
@@ -327,20 +336,23 @@ namespace crow {
 
         std::map<std::string, Json> targets_by_id;
         std::vector<std::string> static_ids;
-        for (const auto &ref : configs[0].get("targets").as_array()) {
-            std::string file = ref.get("jsonFile").as_string();
-            if (file.empty() || !is_within(reply, reply / file) || !fs::exists(reply / file))
-                continue;
-            Json target = parse_json(read_file(reply / file));
-            if (target.get("type").as_string() != "STATIC_LIBRARY")
-                continue;
-            std::string name = target.get("name").as_string();
-            std::string folder = target.get("folder").get("name").as_string();
-            if (is_extra_name(name) || is_extra_name(folder))
-                continue;
-            std::string id = target.get("id").as_string();
-            targets_by_id[id] = std::move(target);
-            static_ids.push_back(id);
+        const Json &targets = json_field(configs[0], "targets");
+        if (targets.is_array()) {
+            for (const auto &ref : targets) {
+                std::string file = json_string(json_field(ref, "jsonFile"));
+                if (file.empty() || !is_within(reply, reply / file) || !fs::exists(reply / file))
+                    continue;
+                Json target = parse_json(read_file(reply / file));
+                if (json_string(json_field(target, "type")) != "STATIC_LIBRARY")
+                    continue;
+                std::string name = json_string(json_field(target, "name"));
+                std::string folder = json_string(json_field(json_field(target, "folder"), "name"));
+                if (is_extra_name(name) || is_extra_name(folder))
+                    continue;
+                std::string id = json_string(json_field(target, "id"));
+                targets_by_id[id] = std::move(target);
+                static_ids.push_back(id);
+            }
         }
 
         std::set<std::string> visited;
@@ -351,8 +363,11 @@ namespace crow {
             auto it = targets_by_id.find(id);
             if (it == targets_by_id.end())
                 return;
-            for (const auto &dep : it->second.get("dependencies").as_array())
-                visit(dep.get("id").as_string());
+            const Json &deps = json_field(it->second, "dependencies");
+            if (deps.is_array()) {
+                for (const auto &dep : deps)
+                    visit(json_string(json_field(dep, "id")));
+            }
             post_order.push_back(id);
         };
         for (const auto &id : static_ids)
@@ -361,42 +376,54 @@ namespace crow {
         std::reverse(post_order.begin(), post_order.end());
         for (const auto &id : post_order) {
             const Json &target = targets_by_id.at(id);
-            for (const auto &art : target.get("artifacts").as_array()) {
-                std::string rel = art.get("path").as_string();
-                if (!rel.empty() && is_within(build_dir, build_dir / rel)) {
-                    fs::path full = (build_dir / rel).lexically_normal();
-                    out.artifacts.push_back(full);
-                    add_unique(out.lib_order, full.filename().string());
+            const Json &artifacts = json_field(target, "artifacts");
+            if (artifacts.is_array()) {
+                for (const auto &art : artifacts) {
+                    std::string rel = json_string(json_field(art, "path"));
+                    if (!rel.empty() && is_within(build_dir, build_dir / rel)) {
+                        fs::path full = (build_dir / rel).lexically_normal();
+                        out.artifacts.push_back(full);
+                        add_unique(out.lib_order, full.filename().string());
+                    }
                 }
             }
-            for (const auto &cg : target.get("compileGroups").as_array()) {
-                for (const auto &def : cg.get("defines").as_array()) {
-                    std::string d = def.get("define").as_string();
-                    if (d.empty() || d == "NDEBUG" ||
-                        d.find_first_of("\r\n\0", 0, 3) != std::string::npos ||
-                        (d.size() >= 8 && d.compare(d.size() - 8, 8, "_EXPORTS") == 0))
+            const Json &compile_groups = json_field(target, "compileGroups");
+            if (compile_groups.is_array()) {
+                for (const auto &cg : compile_groups) {
+                    const Json &defines = json_field(cg, "defines");
+                    if (!defines.is_array())
                         continue;
-                    if (d.find("STATIC") != std::string::npos ||
-                        d.find("WINAPI") != std::string::npos ||
-                        d.find("NO_EXPORTS") != std::string::npos)
-                        add_unique(out.defines, d);
+                    for (const auto &def : defines) {
+                        std::string d = json_string(json_field(def, "define"));
+                        if (d.empty() || d == "NDEBUG" ||
+                            d.find_first_of("\r\n\0", 0, 3) != std::string::npos ||
+                            (d.size() >= 8 && d.compare(d.size() - 8, 8, "_EXPORTS") == 0))
+                            continue;
+                        if (d.find("STATIC") != std::string::npos ||
+                            d.find("WINAPI") != std::string::npos ||
+                            d.find("NO_EXPORTS") != std::string::npos)
+                            add_unique(out.defines, d);
+                    }
                 }
             }
-            for (const auto &frag : target.get("link").get("commandFragments").as_array()) {
-                if (frag.get("role").as_string() != "libraries")
-                    continue;
-                std::istringstream words(frag.get("fragment").as_string());
-                for (std::string word; words >> word;) {
-                    if (word.rfind("-l", 0) == 0)
-                        word = word.substr(2);
-                    else if (word.size() > 4 && word.compare(word.size() - 4, 4, ".lib") == 0 &&
-                             word.find('/') == std::string::npos &&
-                             word.find('\\') == std::string::npos)
-                        word = word.substr(0, word.size() - 4);
-                    else
+            const Json &fragments = json_field(json_field(target, "link"), "commandFragments");
+            if (fragments.is_array()) {
+                for (const auto &frag : fragments) {
+                    if (json_string(json_field(frag, "role")) != "libraries")
                         continue;
-                    if (!word.empty() && platform::is_system_library(word))
-                        add_unique(out.system_libs, word);
+                    std::istringstream words(json_string(json_field(frag, "fragment")));
+                    for (std::string word; words >> word;) {
+                        if (word.rfind("-l", 0) == 0)
+                            word = word.substr(2);
+                        else if (word.size() > 4 && word.compare(word.size() - 4, 4, ".lib") == 0 &&
+                                 word.find('/') == std::string::npos &&
+                                 word.find('\\') == std::string::npos)
+                            word = word.substr(0, word.size() - 4);
+                        else
+                            continue;
+                        if (!word.empty() && platform::is_system_library(word))
+                            add_unique(out.system_libs, word);
+                    }
                 }
             }
         }
@@ -428,5 +455,4 @@ namespace crow {
         auto found = recipes.find(name);
         return found == recipes.end() ? std::vector<std::string>{} : found->second;
     }
-
 }

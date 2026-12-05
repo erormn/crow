@@ -18,6 +18,9 @@ namespace crow {
                                         const BuildOptions &options);
     std::filesystem::path build_project(const std::filesystem::path &root, bool release,
                                         bool verbose = false);
+    void check_project(const std::filesystem::path &root, const BuildOptions &options);
+    void check_project(const std::filesystem::path &root, bool release, bool verbose = false);
+    std::string dependency_tree(const std::filesystem::path &root);
     int test_project(const std::filesystem::path &root, const BuildOptions &options,
                      const std::string &filter = "");
     int test_project(const std::filesystem::path &root, bool release, bool verbose = false,

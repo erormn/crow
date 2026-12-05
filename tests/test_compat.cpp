@@ -198,10 +198,10 @@ TEST_CASE("a library that defaults to shared is switched to its static option")
 TEST_CASE("json parser and meson disable args work")
 {
     Json obj = parse_json("{\"a\":true,\"b\":[1,\"hi\\n\"],\"c\":null}");
-    CHECK(obj.get("a").as_bool() == true);
-    CHECK(obj.get("b").as_array().size() == 2);
-    CHECK(obj.get("b").as_array()[1].as_string() == "hi\n");
-    CHECK(obj.get("c").is_null());
+    CHECK(obj.at("a").get<bool>() == true);
+    CHECK(obj.at("b").size() == 2);
+    CHECK(obj.at("b").at(1).get<std::string>() == "hi\n");
+    CHECK(obj.at("c").is_null());
 
     std::string opts = "[{\"name\":\"tests\",\"type\":\"boolean\",\"value\":true},"
                        "{\"name\":\"examples\",\"type\":\"feature\",\"value\":\"enabled\"},"

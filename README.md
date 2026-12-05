@@ -9,6 +9,21 @@ A package manager and build tool for C, with no central registry required!
 - **Git**
 - **MSYS2** (`C:\msys64` or `%CROW_MSYS2%`) for Make and Autotools dependencies
 - **Meson** (optional, for Meson dependencies)
+- **Doxygen** (optional, for `crow doc`)
+
+## Install
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/erorndev/crow/main/install.ps1 | iex
+```
+
+**Linux / macOS:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/erorndev/crow/main/install.sh | sh
+```
 
 ## Quickstart
 
@@ -17,8 +32,12 @@ crow init hello
 cd hello
 crow add https://github.com/madler/zlib
 crow build
+crow check
 crow run
 crow test
+crow tree
+crow doc
+crow --version
 ```
 
 `crow build` automatically generates `compile_commands.json` in the project root for `clangd` / IDE integration.

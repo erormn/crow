@@ -477,5 +477,29 @@ namespace crow {
             return 1;
         }
 
+        void open_path(const std::filesystem::path &path)
+        {
+#ifdef __APPLE__
+            const char *opener = "open";
+#else
+            const char *opener = "xdg-open";
+#endif
+            pid_t pid = fork();
+            if (pid == 0) {
+                int devnull = open("/dev/null", O_RDWR);
+                if (devnull >= 0) {
+                    dup2(devnull, STDIN_FILENO);
+                    dup2(devnull, STDOUT_FILENO);
+                    dup2(devnull, STDERR_FILENO);
+                    close(devnull);
+                }
+                std::string target = path.string();
+                char *const argv[] = {const_cast<char *>(opener),
+                                      const_cast<char *>(target.c_str()), nullptr};
+                execvp(opener, argv);
+                _exit(127);
+            }
+        }
+
     }
 }
