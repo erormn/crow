@@ -573,4 +573,280 @@ namespace crow {
         out_.flush();
     }
 
+    namespace {
+
+        ftxui::Element styled_output_line(const std::string &line, bool color)
+        {
+            if (!color || line.empty())
+                return ftxui::text(line);
+            if (line[0] == '[')
+                return styled_title(line, true);
+            if (line.rfind("error:", 0) == 0) {
+                return ftxui::hbox({
+                    ftxui::text("error:") | ftxui::color(ftxui::Color::Red) | ftxui::bold,
+                    ftxui::text(line.substr(6)) | ftxui::color(ftxui::Color::Red),
+                });
+            }
+            size_t start = line.find_first_not_of(' ');
+            std::string trimmed = start == std::string::npos ? "" : line.substr(start);
+            std::string indent = start == std::string::npos ? line : line.substr(0, start);
+            if (trimmed.rfind("Done", 0) == 0) {
+                size_t sp = trimmed.find(' ');
+                std::string head = sp == std::string::npos ? trimmed : trimmed.substr(0, sp);
+                std::string rest = sp == std::string::npos ? "" : trimmed.substr(sp);
+                return ftxui::hbox({
+                    ftxui::text(indent),
+                    ftxui::text(head) | ftxui::color(ftxui::Color::Green) | ftxui::bold,
+                    ftxui::text(rest) | ftxui::color(ftxui::Color::GrayDark),
+                });
+            }
+            if (trimmed.rfind("Failed", 0) == 0) {
+                size_t sp = trimmed.find(' ');
+                std::string head = sp == std::string::npos ? trimmed : trimmed.substr(0, sp);
+                std::string rest = sp == std::string::npos ? "" : trimmed.substr(sp);
+                return ftxui::hbox({
+                    ftxui::text(indent),
+                    ftxui::text(head) | ftxui::color(ftxui::Color::Red) | ftxui::bold,
+                    ftxui::text(rest) | ftxui::color(ftxui::Color::GrayDark),
+                });
+            }
+            if (trimmed.rfind("Command:", 0) == 0 || trimmed.rfind("Log:", 0) == 0) {
+                size_t colon = trimmed.find(':');
+                std::string label = trimmed.substr(0, colon + 1);
+                std::string val = trimmed.substr(colon + 1);
+                return ftxui::hbox({
+                    ftxui::text(indent),
+                    ftxui::text(label) | ftxui::color(ftxui::Color::GrayDark) | ftxui::bold,
+                    ftxui::text(val) | ftxui::color(ftxui::Color::GrayDark),
+                });
+            }
+            return styled_line(line, true);
+        }
+
+        std::vector<std::string> split_lines(const std::vector<std::string> &lines)
+        {
+            std::vector<std::string> out;
+            for (const auto &item : lines) {
+                size_t pos = 0;
+                while (pos <= item.size()) {
+                    size_t next = item.find('\n', pos);
+                    if (next == std::string::npos) {
+                        out.push_back(item.substr(pos));
+                        break;
+                    }
+                    out.push_back(item.substr(pos, next - pos));
+                    pos = next + 1;
+                }
+            }
+            return out;
+        }
+
+    }
+
+    void render_lines(std::ostream &out, const std::vector<std::string> &lines, bool color,
+                      int width)
+    {
+        auto flat = split_lines(lines);
+        if (!color) {
+            for (const auto &line : flat)
+                out << line << '\n';
+            return;
+        }
+        ensure_truecolor();
+        int w = std::max(width, 20);
+        ftxui::Elements elems;
+        elems.reserve(flat.size());
+        for (const auto &line : flat)
+            elems.push_back(styled_output_line(clean(line, static_cast<size_t>(w)), true));
+        auto rendered =
+            render_element(ftxui::vbox(std::move(elems)), w, static_cast<int>(flat.size()));
+        for (const auto &line : rendered)
+            out << line << '\n';
+    }
+
+    void render_usage(std::ostream &out, bool color, int width)
+    {
+        struct Entry {
+                const char *cmd;
+                const char *args;
+        };
+        struct Section {
+                const char *title;
+                std::vector<Entry> entries;
+        };
+        const std::vector<Section> sections = {
+            {"Project",
+             {
+                 {"init", "[name] [--lib]"},
+                 {"check", "[--release] [--verbose] [--features <f1,f2>]"},
+                 {"clean", ""},
+                 {"doc", "[--open]"},
+                 {"tree", ""},
+             }},
+            {"Dependencies",
+             {
+                 {"add", "<git-url> [--name <n>] [--tag <t> | --rev <r>] [--header-only]"},
+                 {"add", "--svn <url> [--rev <r>] [--name <n>] [--header-only]"},
+                 {"add", "--hg <url> [--tag <t> | --rev <r>] [--name <n>] [--header-only]"},
+                 {"add", "--url <url> --sha256 <hash> [--name <n>]"},
+                 {"remove", "<name>..."},
+                 {"dep", "<name> [info | version <tag> | rev <hash> | build-system <sys|auto>]"},
+                 {"fetch", "[name]"},
+                 {"update", "[name]"},
+             }},
+            {"Build & Run",
+             {
+                 {"build",
+                  "[--release] [--verbose] [-j <n|auto>] [--bin <name>] [--features <f1,f2>]"},
+                 {"run", "[--release] [--verbose] [-j <n|auto>] [--bin <name>] [-- args]"},
+                 {"test", "[--release] [--verbose] [-j <n|auto>] [filter]"},
+                 {"watch", "[build | check | test | run] [args...]"},
+             }},
+            {"Tools",
+             {
+                 {"self-update", "[--force]"},
+                 {"--version", ""},
+             }},
+        };
+
+        if (!color) {
+            out << "[usage]\n";
+            for (const auto &sec : sections) {
+                out << "\n" << sec.title << ":\n";
+                for (const auto &e : sec.entries) {
+                    std::string line = std::string("  crow ") + e.cmd;
+                    if (e.args[0] != '\0')
+                        line += std::string(" ") + e.args;
+                    out << line << '\n';
+                }
+            }
+            return;
+        }
+
+        ensure_truecolor();
+        int w = std::max(width, 40);
+        ftxui::Elements rows;
+        rows.push_back(styled_title("[usage] crow", true));
+        for (const auto &sec : sections) {
+            rows.push_back(ftxui::text(""));
+            rows.push_back(ftxui::text(std::string(sec.title) + ":") |
+                           ftxui::color(ftxui::Color::Cyan) | ftxui::bold);
+            for (const auto &e : sec.entries) {
+                ftxui::Elements cols;
+                cols.push_back(ftxui::text("  crow ") | ftxui::color(ftxui::Color::GrayDark));
+                cols.push_back(ftxui::text(e.cmd) | ftxui::bold);
+                if (e.args[0] != '\0') {
+                    cols.push_back(ftxui::text(" "));
+                    cols.push_back(ftxui::text(e.args) | ftxui::color(ftxui::Color::GrayLight));
+                }
+                rows.push_back(ftxui::hbox(std::move(cols)));
+            }
+        }
+        int h = static_cast<int>(rows.size());
+        auto rendered = render_element(ftxui::vbox(std::move(rows)), w, h);
+        for (const auto &line : rendered)
+            out << line << '\n';
+    }
+
+    void render_dep_info(std::ostream &out, const std::string &name,
+                         const std::vector<std::pair<std::string, std::string>> &fields, bool color,
+                         int width)
+    {
+        size_t max_label = 0;
+        for (const auto &f : fields)
+            max_label = std::max(max_label, f.first.size());
+
+        if (!color) {
+            out << "[dep] " << name << '\n';
+            for (const auto &f : fields) {
+                std::string pad(max_label - f.first.size() + 2, ' ');
+                out << "  " << f.first << ":" << pad << f.second << '\n';
+            }
+            return;
+        }
+
+        ensure_truecolor();
+        size_t max_content = 0;
+        for (const auto &f : fields)
+            max_content = std::max(max_content, max_label + 3 + f.second.size());
+        int card_w = std::min(std::max(width, 40), std::max(36, static_cast<int>(max_content) + 4));
+        ftxui::Elements card_rows;
+        for (const auto &f : fields) {
+            std::string pad(max_label - f.first.size() + 2, ' ');
+            auto val_elem = ftxui::text(f.second);
+            if (f.first == "Status") {
+                val_elem =
+                    val_elem |
+                    ftxui::color(f.second == "built" ? ftxui::Color::Green : ftxui::Color::Yellow) |
+                    ftxui::bold;
+            } else {
+                val_elem = val_elem | ftxui::color(ftxui::Color::GrayLight);
+            }
+            card_rows.push_back(ftxui::hbox({
+                ftxui::text(" "),
+                ftxui::text(f.first + ":" + pad) | ftxui::color(ftxui::Color::GrayDark),
+                val_elem,
+                ftxui::text(" "),
+            }));
+        }
+        auto doc = ftxui::vbox({
+            styled_title("[dep] " + name, true),
+            ftxui::vbox(std::move(card_rows)) | ftxui::borderRounded |
+                ftxui::color(ftxui::Color::GrayDark),
+        });
+        int h = static_cast<int>(fields.size()) + 3;
+        auto rendered = render_element(std::move(doc), card_w, h);
+        for (const auto &line : rendered)
+            out << line << '\n';
+    }
+
+    void render_tree(std::ostream &out, const std::string &tree_text, bool color, int width)
+    {
+        if (!color) {
+            out << tree_text;
+            return;
+        }
+        ensure_truecolor();
+        int w = std::max(width, 20);
+        std::vector<std::string> lines;
+        size_t pos = 0;
+        while (pos < tree_text.size()) {
+            size_t next = tree_text.find('\n', pos);
+            if (next == std::string::npos) {
+                lines.push_back(tree_text.substr(pos));
+                break;
+            }
+            lines.push_back(tree_text.substr(pos, next - pos));
+            pos = next + 1;
+        }
+        if (lines.empty())
+            return;
+
+        ftxui::Elements elems;
+        elems.reserve(lines.size());
+        for (const auto &line : lines) {
+            size_t idx = 0;
+            while (idx < line.size()) {
+                unsigned char c = static_cast<unsigned char>(line[idx]);
+                if (c == ' ' || c >= 0x80) {
+                    ++idx;
+                } else {
+                    break;
+                }
+            }
+            std::string prefix = line.substr(0, idx);
+            std::string rest = line.substr(idx);
+            ftxui::Elements parts;
+            if (!prefix.empty())
+                parts.push_back(ftxui::text(prefix) | ftxui::color(ftxui::Color::GrayDark));
+            if (!rest.empty())
+                parts.push_back(styled_title(rest, true));
+            elems.push_back(ftxui::hbox(std::move(parts)));
+        }
+        auto rendered =
+            render_element(ftxui::vbox(std::move(elems)), w, static_cast<int>(lines.size()));
+        for (const auto &line : rendered)
+            out << line << '\n';
+    }
+
 }

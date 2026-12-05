@@ -160,3 +160,63 @@ TEST_CASE("MultiTaskView::set_title updates active row title")
     view.close();
     CHECK(out.str().find("[1/2] zlib (git) (cmake)") != std::string::npos);
 }
+
+TEST_CASE("render_lines emits plain text without color and styled FTXUI with color")
+{
+    std::ostringstream plain;
+    render_lines(plain, {"[add] fmt v10.2.1", "error: failed\n  Command: git\n  Done (in 0.1s)"},
+                 false, 80);
+    CHECK(plain.str().find('\x1b') == std::string::npos);
+    CHECK(plain.str().find("[add] fmt v10.2.1\n") != std::string::npos);
+    CHECK(plain.str().find("  Command: git\n") != std::string::npos);
+
+    std::ostringstream colored;
+    render_lines(colored, {"[add] fmt v10.2.1", "error: failed", "  Done (in 0.1s)"}, true, 80);
+    CHECK(colored.str().find("\x1b[") != std::string::npos);
+    CHECK(colored.str().find("fmt") != std::string::npos);
+}
+
+TEST_CASE("render_usage organizes commands into sections")
+{
+    std::ostringstream plain;
+    render_usage(plain, false, 80);
+    CHECK(plain.str().find('\x1b') == std::string::npos);
+    CHECK(plain.str().find("Project:") != std::string::npos);
+    CHECK(plain.str().find("Dependencies:") != std::string::npos);
+    CHECK(plain.str().find("Build & Run:") != std::string::npos);
+    CHECK(plain.str().find("Tools:") != std::string::npos);
+
+    std::ostringstream colored;
+    render_usage(colored, true, 80);
+    CHECK(colored.str().find("\x1b[") != std::string::npos);
+    CHECK(colored.str().find("Build & Run:") != std::string::npos);
+}
+
+TEST_CASE("render_dep_info formats aligned fields and card")
+{
+    std::ostringstream plain;
+    render_dep_info(plain, "zlib", {{"Source", "https://example.com (git)"}, {"Status", "built"}},
+                    false, 80);
+    CHECK(plain.str().find('\x1b') == std::string::npos);
+    CHECK(plain.str().find("[dep] zlib\n") != std::string::npos);
+    CHECK(plain.str().find("Status:  built\n") != std::string::npos);
+
+    std::ostringstream colored;
+    render_dep_info(colored, "zlib", {{"Source", "https://example.com (git)"}, {"Status", "built"}},
+                    true, 80);
+    CHECK(colored.str().find("\x1b[") != std::string::npos);
+    CHECK(colored.str().find("zlib") != std::string::npos);
+}
+
+TEST_CASE("render_tree preserves plain text and colorizes connectors when enabled")
+{
+    std::string sample = "app 0.1.0\n├── zlib v1.3.1 (git)\n└── fmt 10.2.1\n";
+    std::ostringstream plain;
+    render_tree(plain, sample, false, 80);
+    CHECK(plain.str() == sample);
+
+    std::ostringstream colored;
+    render_tree(colored, sample, true, 80);
+    CHECK(colored.str().find("\x1b[") != std::string::npos);
+    CHECK(colored.str().find("zlib") != std::string::npos);
+}

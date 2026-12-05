@@ -27,9 +27,7 @@ namespace {
 
     void print(std::ostream &out, const std::vector<std::string> &lines)
     {
-        bool color = use_color();
-        for (const auto &line : lines)
-            out << crow::paint(line, color) << '\n';
+        crow::render_lines(out, lines, use_color(), crow::platform::terminal_width());
     }
 
     void parse_feature_list(const std::string &arg, std::vector<std::string> &dst)
@@ -156,33 +154,7 @@ namespace {
 
     int usage()
     {
-        std::cerr
-            << crow::paint("[usage]", use_color()) << "\n"
-            << "usage: crow init [name] [--lib]\n"
-               "       crow add <git-url> [--name <n>] [--tag <t> | --rev <r>] [--header-only]\n"
-               "       crow add --svn <url> [--rev <r>] [--name <n>] [--header-only]\n"
-               "       crow add --hg <url> [--tag <t> | --rev <r>] [--name <n>] [--header-only]\n"
-               "       crow add --url <url> --sha256 <hash> [--name <n>]\n"
-               "       crow remove <name>...\n"
-               "       crow dep <name> [info | version <tag> | rev <hash> | build-system "
-               "<sys|auto>]\n"
-               "       crow build [--release] [--verbose] [-j <n|auto>] [--bin <name>] [--features "
-               "<f1,f2>]\n"
-               "                  [--no-default-features] [--all-features]\n"
-               "       crow run [--release] [--verbose] [-j <n|auto>] [--bin <name>] [--features "
-               "<f1,f2>]\n"
-               "                [--no-default-features] [--all-features] [-- args]\n"
-               "       crow test [--release] [--verbose] [-j <n|auto>] [--features <f1,f2>]\n"
-               "                 [--no-default-features] [--all-features] [filter]\n"
-               "       crow watch [build | check | test | run] [args...]\n"
-               "       crow check [--release] [--verbose] [--features <f1,f2>]\n"
-               "                  [--no-default-features] [--all-features]\n"
-               "       crow tree\n"
-               "       crow doc [--open]\n"
-               "       crow clean\n"
-               "       crow update [name]\n"
-               "       crow self-update [--force]\n"
-               "       crow --version\n";
+        crow::render_usage(std::cerr, use_color(), crow::platform::terminal_width());
         return 2;
     }
 
@@ -210,7 +182,8 @@ namespace {
         if (command == "tree") {
             if (args.size() > 1)
                 return usage();
-            std::cout << crow::dependency_tree(fs::current_path());
+            crow::render_tree(std::cout, crow::dependency_tree(fs::current_path()), use_color(),
+                              crow::platform::terminal_width());
             return 0;
         }
         if (command == "doc") {
@@ -384,10 +357,12 @@ namespace {
                 std::string sys = found->build_system.empty() ? "auto" : found->build_system;
                 bool built = fs::exists(fs::path("target/debug/deps") / (name + ".stamp")) ||
                              fs::exists(fs::path("target/release/deps") / (name + ".stamp"));
-                print(std::cout, {"[dep] " + name, "  Source:       " + src + " (" + kind + ")",
-                                  "  Version:      " + ver + " (locked: " + locked + ")",
-                                  "  Build system: " + sys,
-                                  "  Status:       " + std::string(built ? "built" : "not built")});
+                crow::render_dep_info(std::cout, name,
+                                      {{"Source", src + " (" + kind + ")"},
+                                       {"Version", ver + " (locked: " + locked + ")"},
+                                       {"Build system", sys},
+                                       {"Status", built ? "built" : "not built"}},
+                                      use_color(), crow::platform::terminal_width());
                 return 0;
             }
             if (args.size() == 4 && args[2] == "version") {
@@ -545,6 +520,33 @@ namespace {
         if (command == "update" && args.size() <= 2) {
             crow::update_lock(fs::current_path(), args.size() == 2 ? args[1] : "");
             print(std::cout, {"[update]", "  Wrote crow.lock", "  " + crow::done_line(start)});
+            return 0;
+        }
+
+        if (command == "fetch" && args.size() <= 2) {
+            crow::Manifest m = crow::load_manifest("crow.toml");
+            auto lock = crow::load_lock("crow.lock");
+            std::string target = args.size() == 2 ? args[1] : "";
+            size_t count = 0;
+            bool found = target.empty();
+            for (const auto &dep : m.deps) {
+                if (!target.empty() && dep.name != target)
+                    continue;
+                found = true;
+                if (!dep.path.empty() || dep.system)
+                    continue;
+                crow::fetch(dep, lock);
+                ++count;
+            }
+            if (!found)
+                throw crow::Error("no dependency named '" + target + "'");
+            if (count > 0)
+                crow::save_lock("crow.lock", lock);
+            std::string detail = count == 1
+                                     ? "  Fetched 1 dependency"
+                                     : "  Fetched " + std::to_string(count) + " dependencies";
+            print(std::cout, {target.empty() ? "[fetch]" : "[fetch] " + target, detail,
+                              "  " + crow::done_line(start)});
             return 0;
         }
 

@@ -6,6 +6,7 @@
 #include <ostream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace crow {
@@ -82,5 +83,13 @@ namespace crow {
             bool active_ = false;
             std::thread ticker_;
     };
+
+    void render_lines(std::ostream &out, const std::vector<std::string> &lines, bool color,
+                      int width);
+    void render_usage(std::ostream &out, bool color, int width);
+    void render_dep_info(std::ostream &out, const std::string &name,
+                         const std::vector<std::pair<std::string, std::string>> &fields, bool color,
+                         int width);
+    void render_tree(std::ostream &out, const std::string &tree_text, bool color, int width);
 
 }
