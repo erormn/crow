@@ -162,6 +162,38 @@ namespace crow {
             return args;
         }
 
+        std::map<std::string, std::string> meson_environment(const std::string &cc_override)
+        {
+            std::map<std::string, std::string> env;
+            if (!cc_override.empty())
+                return env;
+            auto find_opt = [](const char *tool) -> std::string {
+                wchar_t found[MAX_PATH];
+                std::wstring name = widen(tool);
+                if (SearchPathW(nullptr, name.c_str(), L".exe", MAX_PATH, found, nullptr) == 0)
+                    return {};
+                return fs::path(found).generic_u8string();
+            };
+            if (std::string cc = find_opt("clang-cl"); !cc.empty()) {
+                env["CC"] = cc;
+                env["CXX"] = cc;
+            }
+            if (std::string ar = find_opt("llvm-lib"); !ar.empty())
+                env["AR"] = ar;
+            if (std::string rc = find_opt("llvm-rc"); !rc.empty())
+                env["WINDRES"] = rc;
+            if (std::string ld = find_opt("lld-link"); !ld.empty()) {
+                env["CC_LD"] = "lld-link";
+                env["CXX_LD"] = "lld-link";
+            }
+            return env;
+        }
+
+        std::vector<std::string> meson_setup_args()
+        {
+            return {"-Db_vscrt=mt"};
+        }
+
         std::vector<std::string> default_link_libs()
         {
             return {"kernel32", "user32",   "gdi32",    "winspool", "shell32", "ole32",  "oleaut32",
@@ -224,6 +256,11 @@ namespace crow {
         std::string linker()
         {
             return "lld-link";
+        }
+
+        std::string nm()
+        {
+            return "llvm-nm";
         }
 
         std::string unix_tool(const std::string &name)

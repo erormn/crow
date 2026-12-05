@@ -203,6 +203,21 @@ namespace crow {
             return "";
         }
 
+        std::string nm()
+        {
+            return "";
+        }
+
+        std::map<std::string, std::string> meson_environment(const std::string &)
+        {
+            return {};
+        }
+
+        std::vector<std::string> meson_setup_args()
+        {
+            return {};
+        }
+
         std::string resource_compiler()
         {
             return "";

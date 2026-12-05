@@ -22,9 +22,12 @@ namespace crow::platform {
     std::string environment_variable(const char *name);
     std::string ranlib();
     std::string linker();
+    std::string nm();
     std::filesystem::path self_path();
     void replace_self(const std::filesystem::path &new_binary);
     std::vector<std::string> cmake_toolchain(const std::string &cc_override);
+    std::map<std::string, std::string> meson_environment(const std::string &cc_override);
+    std::vector<std::string> meson_setup_args();
     std::vector<std::string> default_link_libs();
     bool is_system_library(const std::string &name);
     bool is_import_library(const std::filesystem::path &library);

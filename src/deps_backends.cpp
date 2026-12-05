@@ -38,7 +38,8 @@ namespace crow::deps_detail {
         {
             std::vector<fs::path> srcs = collect_c_sources(work);
             if (srcs.empty())
-                throw Error("dependency '" + dep.name + "': no compilable .c files found");
+                throw Error("dependency '" + dep.name +
+                            "': no compilable C/C++ source files found");
 
             fs::path build = work / "crow-build";
             fs::create_directories(build);
@@ -55,11 +56,20 @@ namespace crow::deps_detail {
             for (const auto &arg : dep.configure_args)
                 cflags += " " + ninja_dollars(platform::command_line({{arg}, {}, {}}));
 
+            std::string cxx = resolve_cxx_for_cc(cc);
+            std::string cxxflags = cflags + " -std=c++17";
+            for (const auto &flag : platform::default_cxx_flags())
+                cxxflags += " " + ninja_dollars(platform::command_line({{flag}, {}, {}}));
+
             std::string ninja =
                 "cc = " + ninja_dollars(platform::command_line({{cc}, {}, {}})) + "\n";
+            ninja += "cxx = " + ninja_dollars(platform::command_line({{cxx}, {}, {}})) + "\n";
             ninja += "ar = " + platform::archiver() + "\n";
-            ninja += "cflags = " + cflags + "\n\n";
+            ninja += "cflags = " + cflags + "\n";
+            ninja += "cxxflags = " + cxxflags + "\n\n";
             ninja += "rule cc\n  command = $cc $cflags -c $in -o $out\n"
+                     "  description = Compiling $in\n";
+            ninja += "rule cxx\n  command = $cxx $cxxflags -c $in -o $out\n"
                      "  description = Compiling $in\n";
             ninja += "rule archive\n  command = $ar rcs $out $in\n"
                      "  description = Archiving $out\n\n";
@@ -67,7 +77,8 @@ namespace crow::deps_detail {
             std::string objects;
             for (size_t i = 0; i < srcs.size(); ++i) {
                 std::string obj = (build / ("obj_" + std::to_string(i) + ".obj")).generic_string();
-                ninja += "build " + ninja_escape(obj) + ": cc " +
+                const char *rule = srcs[i].extension() == ".c" ? "cc" : "cxx";
+                ninja += "build " + ninja_escape(obj) + ": " + rule + " " +
                          ninja_escape(srcs[i].generic_string()) + "\n";
                 objects += " " + ninja_escape(obj);
             }
@@ -86,6 +97,58 @@ namespace crow::deps_detail {
                       "building " + dep.name);
             steps.phase(Phase::install);
             install_headers(work, prefix);
+        }
+
+        bool patch_old_cmake_policies(const fs::path &work, const std::string &output)
+        {
+            if (output.find("may not be set to OLD behavior") == std::string::npos)
+                return false;
+            bool any_patched = false;
+            std::error_code ec;
+            for (fs::recursive_directory_iterator
+                     it(work, fs::directory_options::skip_permission_denied, ec),
+                 end;
+                 it != end; it.increment(ec)) {
+                if (ec) {
+                    ec.clear();
+                    continue;
+                }
+                if (it->is_directory(ec)) {
+                    if (it->path().filename() == "crow-build")
+                        it.disable_recursion_pending();
+                    continue;
+                }
+                if (!it->is_regular_file(ec))
+                    continue;
+                std::string name = it->path().filename().string();
+                if (name != "CMakeLists.txt" && it->path().extension() != ".cmake")
+                    continue;
+                std::istringstream in(read_file(it->path()));
+                std::string line, out;
+                bool changed = false;
+                while (std::getline(in, line)) {
+                    size_t start = line.find_first_not_of(" \t");
+                    if (start != std::string::npos && line[start] != '#') {
+                        std::string low = line;
+                        for (char &c : low)
+                            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        if (low.find("cmake_policy") != std::string::npos &&
+                            low.find("set") != std::string::npos &&
+                            low.find("cmp") != std::string::npos &&
+                            low.find("old") != std::string::npos) {
+                            out += "# " + line + "\n";
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    out += line + "\n";
+                }
+                if (changed) {
+                    write_file(it->path(), out);
+                    any_patched = true;
+                }
+            }
+            return any_patched;
         }
 
     }
@@ -145,6 +208,7 @@ namespace crow::deps_detail {
                     keep.insert(arg.substr(2, arg.find_first_of(":=") - 2));
             std::vector<std::pair<std::string, std::string>> switched;
             std::set<std::string> switched_keys;
+            bool patched_policies = false;
             steps.phase(Phase::configure);
             for (int round = 0;; ++round) {
                 Command attempt = configure;
@@ -156,6 +220,12 @@ namespace crow::deps_detail {
                 CMakeCache cache = read_cmake_cache(build / "CMakeCache.txt");
                 std::vector<std::pair<std::string, std::string>> more;
                 if (code != 0) {
+                    if (!patched_policies && round < 8 && patch_old_cmake_policies(work, output)) {
+                        patched_policies = true;
+                        remove_tree(build);
+                        write_cmake_api_query(build);
+                        continue;
+                    }
                     for (const auto &name : missing_package_switches(output, cache, keep))
                         if (!switched_keys.count(name))
                             more.emplace_back(name, "OFF");
@@ -226,7 +296,8 @@ namespace crow::deps_detail {
 
         if (system == "meson") {
             fs::path build = work / "crow-build";
-            std::map<std::string, std::string> menv;
+            std::map<std::string, std::string> menv =
+                platform::meson_environment(cc != platform::default_compiler() ? cc : "");
             std::string cxx = resolve_cxx_for_cc(cc);
             if (cc != platform::default_compiler()) {
                 menv["CC"] = cc;
@@ -240,6 +311,7 @@ namespace crow::deps_detail {
                            "-Dlibdir=lib"},
                           {},
                           menv};
+            add(setup, platform::meson_setup_args());
             if (!pc_paths.empty())
                 setup.argv.push_back("--pkg-config-path=" + pc_paths);
             if (!build_cfg.cross_file.empty()) {
@@ -317,6 +389,102 @@ namespace crow::deps_detail {
             return;
         }
 
+        if (system == "perl-configure") {
+            std::string script = read_file(work / "Configure");
+            Command cfg{{"perl", "Configure", "--prefix=" + to}, work, {}};
+            if (platform::os_name() == "windows" && script.find("VC-WIN64A") != std::string::npos) {
+                cfg.argv.push_back(sizeof(void *) == 8 ? "VC-WIN64A" : "VC-WIN32");
+                cfg.argv.push_back("no-asm");
+            }
+            if (script.find("--libdir") != std::string::npos)
+                cfg.argv.push_back("--libdir=lib");
+            if (script.find("no-shared") != std::string::npos)
+                cfg.argv.push_back("no-shared");
+            if (script.find("no-tests") != std::string::npos)
+                cfg.argv.push_back("no-tests");
+            if (script.find("no-docs") != std::string::npos)
+                cfg.argv.push_back("no-docs");
+            add(cfg, dep.configure_args);
+            steps.phase(Phase::configure);
+            steps.run(cfg, what + " (configure)");
+            steps.configured();
+            std::string makefile =
+                fs::exists(work / "Makefile") ? read_file(work / "Makefile") : "";
+            steps.phase(Phase::build);
+            Command build =
+                platform::os_name() == "windows"
+                    ? Command{{"nmake"}, work, {}}
+                    : Command{{platform::unix_tool("make"), "-j" + std::to_string(effective_jobs)},
+                              work,
+                              {}};
+            if (makefile.find("build_libs:") != std::string::npos)
+                build.argv.push_back("build_libs");
+            add(build, dep.build_args);
+            steps.run(build, what);
+            steps.phase(Phase::install);
+            std::string install_target =
+                makefile.find("install_dev:") != std::string::npos ? "install_dev" : "install";
+            Command install_cmd =
+                platform::os_name() == "windows"
+                    ? Command{{"nmake", install_target}, work, {}}
+                    : Command{{platform::unix_tool("make"), install_target}, work, {}};
+            std::string install_out;
+            int install_code = steps.attempt(install_cmd, install_out);
+            if (install_code != 0 || !has_static_libs(prefix)) {
+                bool harvested = false;
+                fs::create_directories(prefix / "lib");
+                std::error_code ec;
+                for (fs::recursive_directory_iterator
+                         it(work, fs::directory_options::skip_permission_denied, ec),
+                     end;
+                     it != end; it.increment(ec)) {
+                    if (ec) {
+                        ec.clear();
+                        continue;
+                    }
+                    if (!it->is_regular_file(ec))
+                        continue;
+                    if (is_static_lib_file(it->path())) {
+                        fs::copy_file(it->path(), prefix / "lib" / it->path().filename(),
+                                      fs::copy_options::overwrite_existing);
+                        harvested = true;
+                    }
+                }
+                if (!has_headers(prefix / "include"))
+                    install_headers(work, prefix);
+                if (install_code != 0 && !harvested && !has_static_libs(prefix))
+                    steps.fail(install_cmd, what + " (install)");
+            }
+            return;
+        }
+
+        if (system == "b2") {
+            steps.phase(Phase::configure);
+            Command boot =
+                platform::os_name() == "windows"
+                    ? Command{{"cmd", "/c", "bootstrap.bat"}, work, {}}
+                    : Command{{platform::unix_tool("sh"), "./bootstrap.sh", "--prefix=" + to},
+                              work,
+                              {}};
+            steps.run(boot, what + " (bootstrap)");
+            steps.configured();
+            steps.phase(Phase::build);
+            std::string b2_bin = platform::os_name() == "windows" ? (work / "b2.exe").string()
+                                                                  : (work / "b2").string();
+            Command build{{b2_bin, "-j" + std::to_string(effective_jobs), "--prefix=" + to,
+                           "link=static", std::string("variant=") + (release ? "release" : "debug"),
+                           "--layout=system"},
+                          work,
+                          {}};
+            if (platform::os_name() == "windows")
+                build.argv.push_back("runtime-link=static");
+            add(build, dep.configure_args);
+            add(build, dep.build_args);
+            build.argv.push_back("install");
+            steps.run(build, what);
+            return;
+        }
+
         if ((to + paths).find('$') != std::string::npos)
             throw Error(what + " failed: Make and Autotools cannot build under a path "
                                "containing '$'; move the project");
@@ -337,19 +505,39 @@ namespace crow::deps_detail {
                 std::string gen = fs::exists(work / "autogen.sh")     ? "./autogen.sh"
                                   : fs::exists(work / "bootstrap.sh") ? "./bootstrap.sh"
                                                                       : "autoreconf -fi";
-                steps.run({{platform::unix_tool("sh"), "-c", gen}, work, env},
+                auto gen_env = env;
+                gen_env["NOCONFIGURE"] = "1";
+                steps.run({{platform::unix_tool("sh"), "-c", gen}, work, gen_env},
                           what + " (autoreconf)");
             }
-            Command configure{{platform::unix_tool("sh"), "./configure", "--prefix=" + to,
-                               "--enable-static", "--disable-shared",
-                               "lt_cv_deplibs_check_method=pass_all"},
-                              work,
-                              env};
+            std::string cfg_script =
+                fs::exists(work / "configure") ? read_file(work / "configure") : "";
+            Command configure{
+                {platform::unix_tool("sh"), "./configure", "--prefix=" + to}, work, env};
+            if (cfg_script.find("enable-static") != std::string::npos)
+                configure.argv.push_back("--enable-static");
+            if (cfg_script.find("disable-shared") != std::string::npos ||
+                cfg_script.find("enable-shared") != std::string::npos)
+                configure.argv.push_back("--disable-shared");
+            if (cfg_script.find("disable-dependency-tracking") != std::string::npos)
+                configure.argv.push_back("--disable-dependency-tracking");
+            if (cfg_script.find("disable-docs") != std::string::npos)
+                configure.argv.push_back("--disable-docs");
+            else if (cfg_script.find("disable-doc") != std::string::npos)
+                configure.argv.push_back("--disable-doc");
+            if (cfg_script.find("disable-examples") != std::string::npos)
+                configure.argv.push_back("--disable-examples");
+            if (cfg_script.find("disable-tests") != std::string::npos)
+                configure.argv.push_back("--disable-tests");
+            if (cfg_script.find("lt_cv_deplibs_check_method") != std::string::npos)
+                configure.argv.push_back("lt_cv_deplibs_check_method=pass_all");
             if (!build_cfg.target_triple.empty())
                 configure.argv.push_back("--host=" + build_cfg.target_triple);
             add(configure, tools);
             if (std::string linker = platform::linker(); !linker.empty())
                 configure.argv.push_back("LD=" + linker);
+            if (std::string nm_tool = platform::nm(); !nm_tool.empty())
+                configure.argv.push_back("NM=" + nm_tool);
             add(configure, dep.configure_args);
             steps.phase(Phase::configure);
             steps.run(configure, what + " (configure)");
@@ -357,30 +545,7 @@ namespace crow::deps_detail {
             steps.phase(Phase::build);
         }
 
-        Command make{
-            {platform::unix_tool("make"), "-j" + std::to_string(effective_jobs)}, work, env};
-        if (system == "make") {
-            add(make, tools);
-            add(make, dep.configure_args);
-        }
-        Command install = make;
-        add(make, dep.build_args);
-        std::string make_out;
-        if (steps.attempt(make, make_out) != 0) {
-            if (system == "make" && dep.build_system.empty() && !collect_c_sources(work).empty()) {
-                build_sources(dep, work, prefix, earlier, cc, release, steps, effective_jobs);
-                return;
-            }
-            steps.fail(make, what);
-        }
-        steps.phase(Phase::install);
-        add(install, {"install", "PREFIX=" + to, "prefix=" + to, "LIBDIR=" + to + "/lib",
-                      "libdir=" + to + "/lib", "INCLUDEDIR=" + to + "/include",
-                      "includedir=" + to + "/include"});
-        add(install, dep.build_args);
-        std::string install_out;
-        int install_code = steps.attempt(install, install_out);
-        if (install_code != 0 || !has_static_libs(prefix)) {
+        auto harvest_work = [&]() -> bool {
             bool harvested = false;
             fs::create_directories(prefix / "lib");
             std::error_code ec;
@@ -402,8 +567,41 @@ namespace crow::deps_detail {
                     harvested = true;
                 }
             }
-            if (harvested) {
-                if (!fs::is_directory(prefix / "include"))
+            return harvested;
+        };
+
+        Command make{
+            {platform::unix_tool("make"), "-j" + std::to_string(effective_jobs)}, work, env};
+        if (system == "make") {
+            add(make, tools);
+            add(make, dep.configure_args);
+        }
+        Command install = make;
+        add(make, dep.build_args);
+        std::string make_out;
+        if (steps.attempt(make, make_out) != 0) {
+            if (harvest_work()) {
+                if (!has_headers(prefix / "include"))
+                    install_headers(work, prefix);
+                return;
+            }
+            if ((system == "make" || system == "autotools") && dep.build_system.empty() &&
+                !collect_c_sources(work).empty()) {
+                build_sources(dep, work, prefix, earlier, cc, release, steps, effective_jobs);
+                return;
+            }
+            steps.fail(make, what);
+        }
+        steps.phase(Phase::install);
+        add(install, {"install", "PREFIX=" + to, "prefix=" + to, "LIBDIR=" + to + "/lib",
+                      "libdir=" + to + "/lib", "INCLUDEDIR=" + to + "/include",
+                      "includedir=" + to + "/include"});
+        add(install, dep.build_args);
+        std::string install_out;
+        int install_code = steps.attempt(install, install_out);
+        if (install_code != 0 || !has_static_libs(prefix)) {
+            if (harvest_work()) {
+                if (!has_headers(prefix / "include"))
                     install_headers(work, prefix);
                 return;
             }

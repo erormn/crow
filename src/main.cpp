@@ -11,8 +11,10 @@
 #include "ui.hpp"
 #include "util.hpp"
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <map>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -88,6 +90,70 @@ namespace {
         return false;
     }
 
+    using WatchSnapshot = std::map<std::string, std::pair<long long, std::uintmax_t>>;
+
+    bool is_watched_file(const std::filesystem::path &p)
+    {
+        if (p.filename() == "crow.toml")
+            return true;
+        std::string ext = p.extension().string();
+        return ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".h" ||
+               ext == ".hh" || ext == ".hpp" || ext == ".hxx" || ext == ".inl" || ext == ".s" ||
+               ext == ".S" || ext == ".rc";
+    }
+
+    WatchSnapshot snapshot_watch_files(const std::filesystem::path &root)
+    {
+        WatchSnapshot snap;
+        std::error_code ec;
+        for (std::filesystem::recursive_directory_iterator
+                 it(root, std::filesystem::directory_options::skip_permission_denied, ec),
+             end;
+             it != end; it.increment(ec)) {
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            if (it->is_directory(ec)) {
+                std::string name = it->path().filename().string();
+                if (name == "target" || name == ".git" || name == "build" || name == ".crow" ||
+                    name == ".vs" || name == ".vscode" || name == ".idea" || name == "node_modules")
+                    it.disable_recursion_pending();
+                continue;
+            }
+            if (!it->is_regular_file(ec) || !is_watched_file(it->path()))
+                continue;
+            auto mtime = it->last_write_time(ec);
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            auto size = it->file_size(ec);
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(mtime.time_since_epoch())
+                          .count();
+            snap[it->path().lexically_relative(root).generic_string()] = {ns, size};
+        }
+        return snap;
+    }
+
+    std::string first_changed_file(const WatchSnapshot &a, const WatchSnapshot &b)
+    {
+        for (const auto &[k, v] : b) {
+            auto it = a.find(k);
+            if (it == a.end() || it->second != v)
+                return k;
+        }
+        for (const auto &[k, _] : a) {
+            if (b.find(k) == b.end())
+                return k;
+        }
+        return {};
+    }
+
     int usage()
     {
         std::cerr
@@ -108,6 +174,7 @@ namespace {
                "                [--no-default-features] [--all-features] [-- args]\n"
                "       crow test [--release] [--verbose] [-j <n|auto>] [--features <f1,f2>]\n"
                "                 [--no-default-features] [--all-features] [filter]\n"
+               "       crow watch [build | check | test | run] [args...]\n"
                "       crow check [--release] [--verbose] [--features <f1,f2>]\n"
                "                  [--no-default-features] [--all-features]\n"
                "       crow tree\n"
@@ -295,16 +362,19 @@ namespace {
                     throw crow::Error("no dependency named '" + name + "'");
                 auto lock = fs::exists("crow.lock") ? crow::load_lock("crow.lock")
                                                     : decltype(crow::load_lock("crow.lock")){};
-                std::string kind = !found->git.empty()   ? "git"
+                std::string kind = found->system         ? "system"
+                                   : !found->git.empty() ? "git"
                                    : !found->svn.empty() ? "svn"
                                    : !found->hg.empty()  ? "hg"
                                    : !found->url.empty() ? "archive"
                                                          : "path";
-                std::string src = !found->git.empty()   ? found->git
-                                  : !found->svn.empty() ? found->svn
-                                  : !found->hg.empty()  ? found->hg
-                                  : !found->url.empty() ? found->url
-                                                        : found->path;
+                std::string src =
+                    found->system ? (found->pkg_config.empty() ? found->name : found->pkg_config)
+                    : !found->git.empty() ? found->git
+                    : !found->svn.empty() ? found->svn
+                    : !found->hg.empty()  ? found->hg
+                    : !found->url.empty() ? found->url
+                                          : found->path;
                 std::string ver = !found->tag.empty()   ? found->tag
                                   : !found->rev.empty() ? found->rev
                                                         : "unpinned";
@@ -429,6 +499,47 @@ namespace {
                     return usage();
             }
             return crow::test_project(fs::current_path(), options, filter);
+        }
+
+        if (command == "watch") {
+            if (!fs::exists("crow.toml"))
+                throw crow::Error("no crow.toml here");
+            std::vector<std::string> sub_args;
+            if (args.size() == 1) {
+                sub_args = {"build"};
+            } else if (args[1] == "build" || args[1] == "check" || args[1] == "test" ||
+                       args[1] == "run") {
+                sub_args.assign(args.begin() + 1, args.end());
+            } else if (!args[1].empty() && args[1][0] == '-') {
+                sub_args.push_back("build");
+                sub_args.insert(sub_args.end(), args.begin() + 1, args.end());
+            } else {
+                return usage();
+            }
+            auto run_once = [&]() {
+                auto run_start = std::chrono::steady_clock::now();
+                try {
+                    dispatch(sub_args, run_start);
+                } catch (const std::exception &e) {
+                    print(std::cerr,
+                          {std::string("error: ") + e.what(), "  " + crow::failed_line(run_start)});
+                }
+            };
+            run_once();
+            WatchSnapshot prev = snapshot_watch_files(fs::current_path());
+            print(std::cout, {"[watch] Watching for changes (Ctrl+C to stop)..."});
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                WatchSnapshot curr = snapshot_watch_files(fs::current_path());
+                std::string changed = first_changed_file(prev, curr);
+                if (changed.empty())
+                    continue;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                print(std::cout, {"[watch] " + changed + " changed"});
+                run_once();
+                prev = snapshot_watch_files(fs::current_path());
+                print(std::cout, {"[watch] Watching for changes (Ctrl+C to stop)..."});
+            }
         }
 
         if (command == "update" && args.size() <= 2) {

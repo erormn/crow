@@ -43,6 +43,15 @@ namespace crow {
                 return "cmake";
             if (fs::exists(src / "meson.build"))
                 return "meson";
+            if (fs::exists(src / "Configure")) {
+                std::string head = read_file(src / "Configure").substr(0, 128);
+                if (head.find("perl") != std::string::npos)
+                    return "perl-configure";
+            }
+            if ((fs::exists(src / "bootstrap.sh") || fs::exists(src / "bootstrap.bat")) &&
+                (fs::exists(src / "Jamroot") || fs::exists(src / "Jamroot.jam") ||
+                 fs::exists(src / "boost-build.jam")))
+                return "b2";
             if (fs::exists(src / "configure") || fs::exists(src / "configure.ac"))
                 return "autotools";
             if (fs::exists(src / "Makefile") || fs::exists(src / "GNUmakefile") ||
@@ -194,6 +203,159 @@ namespace crow {
             out.link_args.insert(out.link_args.begin(), system.begin(), system.end());
         }
 
+        void resolve_system_dep(const Dependency &dep, DepsResult &out)
+        {
+            auto add_unique_str = [](std::vector<std::string> &list, const std::string &item) {
+                if (std::find(list.begin(), list.end(), item) == list.end())
+                    list.push_back(item);
+            };
+            auto add_unique_path = [](std::vector<fs::path> &list, const fs::path &item) {
+                if (std::find(list.begin(), list.end(), item) == list.end())
+                    list.push_back(item);
+            };
+
+            std::string pkg = dep.pkg_config.empty() ? dep.name : dep.pkg_config;
+            std::string cflags_out, libs_out;
+            int c_code = run_piped({{"pkg-config", "--cflags", pkg}, {}, {}},
+                                   [&](const std::string &chunk) { cflags_out += chunk; });
+            int l_code = run_piped({{"pkg-config", "--libs", pkg}, {}, {}},
+                                   [&](const std::string &chunk) { libs_out += chunk; });
+            if (c_code == 0 && l_code == 0) {
+                std::istringstream cs(cflags_out);
+                for (std::string tok; cs >> tok;) {
+                    if (tok.rfind("-I", 0) == 0 && tok.size() > 2)
+                        add_unique_path(out.include_dirs, fs::path(tok.substr(2)));
+                    else if (tok.rfind("-D", 0) == 0 && tok.size() > 2)
+                        add_unique_str(out.defines, tok.substr(2));
+                }
+                std::istringstream ls(libs_out);
+                for (std::string tok; ls >> tok;)
+                    add_unique_str(out.link_args, tok);
+            } else if (dep.libs.empty() && dep.include_dirs.empty()) {
+                throw Error("system dependency '" + dep.name +
+                            "' not found via pkg-config (install it or specify 'libs')");
+            }
+
+            for (const auto &inc : dep.include_dirs)
+                add_unique_path(out.include_dirs, fs::path(inc));
+            for (const auto &lib : dep.libs)
+                add_unique_str(out.link_args, lib.rfind("-", 0) == 0 ? lib : "-l" + lib);
+        }
+
+        std::string cache_key_hash(const std::string &key)
+        {
+            std::uint64_t h1 = 14695981039346656037ULL;
+            std::uint64_t h2 = 1099511628211ULL;
+            for (unsigned char c : key) {
+                h1 ^= c;
+                h1 *= 1099511628211ULL;
+                h2 ^= static_cast<std::uint64_t>(c) + 0x9e3779b97f4a7c15ULL;
+                h2 *= 14695981039346656037ULL;
+            }
+            char buf[33];
+            std::snprintf(buf, sizeof(buf), "%016llx%016llx", static_cast<unsigned long long>(h1),
+                          static_cast<unsigned long long>(h2));
+            return std::string(buf);
+        }
+
+        void copy_tree_filtered(const fs::path &src, const fs::path &dst,
+                                const std::string &skip_name)
+        {
+            std::error_code ec;
+            for (fs::recursive_directory_iterator
+                     it(src, fs::directory_options::skip_permission_denied, ec),
+                 end;
+                 it != end; it.increment(ec)) {
+                if (ec) {
+                    ec.clear();
+                    continue;
+                }
+                if (it->path().filename() == skip_name)
+                    continue;
+                fs::path rel = it->path().lexically_relative(src);
+                if (it->is_directory(ec)) {
+                    fs::create_directories(dst / rel, ec);
+                    continue;
+                }
+                if (it->is_regular_file(ec)) {
+                    fs::create_directories((dst / rel).parent_path(), ec);
+                    fs::copy_file(it->path(), dst / rel, fs::copy_options::overwrite_existing, ec);
+                }
+            }
+        }
+
+        void rewrite_pkgconfig_prefix(const fs::path &prefix)
+        {
+            std::string pstr = prefix.generic_string();
+            for (const char *sub : {"lib/pkgconfig", "share/pkgconfig"}) {
+                std::error_code ec;
+                if (!fs::is_directory(prefix / sub, ec))
+                    continue;
+                for (const auto &entry : fs::directory_iterator(prefix / sub, ec)) {
+                    if (entry.path().extension() != ".pc")
+                        continue;
+                    std::istringstream in(read_file(entry.path()));
+                    std::string line, out;
+                    bool changed = false;
+                    while (std::getline(in, line)) {
+                        if (line.rfind("prefix=", 0) == 0) {
+                            out += "prefix=" + pstr + "\n";
+                            changed = true;
+                        } else {
+                            out += line + "\n";
+                        }
+                    }
+                    if (changed)
+                        write_file(entry.path(), out);
+                }
+            }
+        }
+
+        fs::path global_build_cache_dir(const Dependency &dep, const std::string &stamp_text,
+                                        const std::string &cc, const std::string &toolchain_file,
+                                        const BuildConfig &build_cfg, bool release)
+        {
+            if (!dep.path.empty() || platform::environment_variable("CROW_NO_BUILD_CACHE") == "1")
+                return {};
+            std::string full = platform::os_name() + "\n" + (release ? "release" : "debug") + "\n" +
+                               cc + "\n" + toolchain_file + "\n" + build_cfg.target_triple + "\n" +
+                               build_cfg.cross_file + "\n" + build_cfg.native_file + "\n" +
+                               dep.preset + "\n" + dep.install_component + "\n" + dep.generator +
+                               "\n" + stamp_text;
+            return platform::cache_dir() / "builds" / (dep.name + "-" + cache_key_hash(full));
+        }
+
+        bool restore_from_global_cache(const fs::path &cache_dir, const fs::path &prefix)
+        {
+            std::error_code ec;
+            if (cache_dir.empty() || !fs::exists(cache_dir / ".crow-cached", ec))
+                return false;
+            remove_tree(prefix);
+            fs::create_directories(prefix, ec);
+            copy_tree_filtered(cache_dir, prefix, ".crow-cached");
+            rewrite_pkgconfig_prefix(prefix);
+            return true;
+        }
+
+        void save_to_global_cache(const fs::path &cache_dir, const fs::path &prefix)
+        {
+            std::error_code ec;
+            if (cache_dir.empty() || fs::exists(cache_dir / ".crow-cached", ec))
+                return;
+            fs::create_directories(cache_dir.parent_path(), ec);
+            std::ostringstream tid;
+            tid << std::this_thread::get_id();
+            fs::path tmp = cache_dir.parent_path() / (cache_dir.filename().string() + ".tmp-" +
+                                                      platform::process_id() + "-" + tid.str());
+            remove_tree(tmp);
+            fs::create_directories(tmp, ec);
+            copy_tree_filtered(prefix, tmp, "");
+            write_file(tmp / ".crow-cached", "1\n");
+            fs::rename(tmp, cache_dir, ec);
+            if (ec)
+                remove_tree(tmp);
+        }
+
     }
 
     DepsResult build_deps(const fs::path &root, const Manifest &manifest, bool release,
@@ -220,7 +382,11 @@ namespace crow {
         std::string chain = cc + " toolchain 5";
         std::vector<const Dependency *> active_deps;
         for (const auto &dep : manifest.deps) {
-            if (dep.enabled)
+            if (!dep.enabled)
+                continue;
+            if (dep.system)
+                resolve_system_dep(dep, result);
+            else
                 active_deps.push_back(&dep);
         }
 
@@ -290,6 +456,7 @@ namespace crow {
             bool tty = platform::is_terminal();
             bool color = tty && platform::environment_variable("NO_COLOR").empty();
             MultiTaskView ui(std::cout, tty, color, platform::terminal_width());
+            ui.set_total(n);
             std::mutex mu;
             std::condition_variable cv;
             size_t completed = 0;
@@ -378,6 +545,28 @@ namespace crow {
                                            "] " + dep.name + dep_version(i) + " (" +
                                            dep_source_kind(dep) + ") (" + items[i].system + ")",
                                        "(cached)");
+                    } else {
+                        ui.mark_completed();
+                    }
+                    return;
+                }
+
+                fs::path cache_dir = global_build_cache_dir(dep, stamp_text, cc, toolchain_file,
+                                                            manifest.build, release);
+                if (restore_from_global_cache(cache_dir, prefix)) {
+                    write_file(stamp, stamp_text);
+                    std::lock_guard<std::mutex> lk(mu);
+                    ++result.up_to_date;
+                    ++completed;
+                    items[i].state = State::Done;
+                    if (items[i].ui_id != static_cast<size_t>(-1)) {
+                        ui.finish_task(items[i].ui_id, true,
+                                       "[" + std::to_string(completed) + "/" + std::to_string(n) +
+                                           "] " + dep.name + dep_version(i) + " (" +
+                                           dep_source_kind(dep) + ") (" + items[i].system + ")",
+                                       "(global cache)");
+                    } else {
+                        ui.mark_completed();
                     }
                     return;
                 }
@@ -443,6 +632,7 @@ namespace crow {
                 }
 
                 write_file(stamp, stamp_text);
+                save_to_global_cache(cache_dir, prefix);
                 if (items[i].system != "none")
                     remove_tree(work);
 
@@ -751,8 +941,14 @@ namespace crow {
 
             fs::path prefix = deps / dep.name;
             fs::path stamp = deps / (dep.name + ".stamp");
+            fs::path cache_dir =
+                global_build_cache_dir(dep, chain, cc, toolchain_file, manifest.build, release);
             if (fs::exists(stamp) && read_file(stamp) == chain) {
                 prep.clear();
+                ++result.up_to_date;
+            } else if (restore_from_global_cache(cache_dir, prefix)) {
+                prep.clear();
+                write_file(stamp, chain);
                 ++result.up_to_date;
             } else {
                 ++result.rebuilt;
@@ -820,6 +1016,7 @@ namespace crow {
                                " (" + dep_source_kind(dep) + ") (" + system + ")");
                 }
                 write_file(stamp, chain);
+                save_to_global_cache(cache_dir, prefix);
                 if (system != "none")
                     remove_tree(work);
             }

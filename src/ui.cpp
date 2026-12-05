@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/color.hpp>
 #include <ftxui/screen/screen.hpp>
@@ -66,6 +67,7 @@ namespace crow {
                  trimmed.find("0 warnings") == std::string::npos))
                 return ftxui::text(single) | ftxui::color(ftxui::Color::Yellow);
             if (trimmed.rfind("Configuring", 0) == 0 || trimmed.rfind("Compiling ", 0) == 0 ||
+                trimmed.rfind("Fetching", 0) == 0 || trimmed.rfind("Copying ", 0) == 0 ||
                 trimmed.rfind("Checking ", 0) == 0 || trimmed.rfind("Assembling ", 0) == 0 ||
                 trimmed.rfind("Generating ", 0) == 0 || trimmed.rfind("Linking ", 0) == 0 ||
                 trimmed.rfind("Archiving ", 0) == 0 || trimmed.rfind("Command:", 0) == 0 ||
@@ -100,6 +102,119 @@ namespace crow {
             std::string out = text;
             out.replace(pos, 3, frames[(phase / 4) % 3]);
             return out;
+        }
+
+        constexpr size_t status_column = 48;
+
+        size_t animation_phase(std::chrono::steady_clock::time_point start)
+        {
+            return static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - start)
+                                           .count() /
+                                       80);
+        }
+
+        ftxui::Element styled_title(const std::string &title, bool color)
+        {
+            if (!color || title.empty())
+                return ftxui::text(title);
+            ftxui::Elements parts;
+            bool seen_name = false;
+            size_t i = 0;
+            while (i < title.size()) {
+                if (title[i] == ' ') {
+                    size_t j = i;
+                    while (j < title.size() && title[j] == ' ')
+                        ++j;
+                    parts.push_back(ftxui::text(title.substr(i, j - i)));
+                    i = j;
+                    continue;
+                }
+                size_t j = i;
+                while (j < title.size() && title[j] != ' ')
+                    ++j;
+                std::string tok = title.substr(i, j - i);
+                if (tok.size() >= 2 && tok.front() == '[' && tok.back() == ']') {
+                    parts.push_back(ftxui::text(tok) | ftxui::color(ftxui::Color::Cyan));
+                } else if (tok.size() >= 2 && tok.front() == '(' && tok.back() == ')') {
+                    parts.push_back(ftxui::text(tok) | ftxui::color(ftxui::Color::GrayDark));
+                } else if (!seen_name) {
+                    parts.push_back(ftxui::text(tok) | ftxui::bold);
+                    seen_name = true;
+                } else {
+                    parts.push_back(ftxui::text(tok) | ftxui::color(ftxui::Color::GrayLight));
+                }
+                i = j;
+            }
+            return ftxui::hbox(std::move(parts));
+        }
+
+        ftxui::Element styled_done(const std::string &detail, bool color)
+        {
+            if (!color)
+                return ftxui::text("done   " + detail);
+            bool warn = detail.find("warning") != std::string::npos &&
+                        detail.find("0 warnings") == std::string::npos;
+            auto done_elem =
+                ftxui::text("done   ") | ftxui::color(ftxui::Color::Green) | ftxui::bold;
+            auto detail_elem = ftxui::text(detail) |
+                               ftxui::color(warn ? ftxui::Color::Yellow : ftxui::Color::GrayDark);
+            return ftxui::hbox({done_elem, detail_elem});
+        }
+
+        ftxui::Element status_badge(const std::string &state, size_t phase, bool color)
+        {
+            if (!color)
+                return ftxui::text(state);
+            if (state == "running")
+                return gradient_text(state, phase);
+            if (state == "done")
+                return ftxui::text(state) | ftxui::color(ftxui::Color::Green);
+            return ftxui::text(state) | ftxui::color(ftxui::Color::Red) | ftxui::bold;
+        }
+
+        ftxui::Element styled_detail_line(const std::string &text, bool failed, bool animate,
+                                          size_t phase, bool color)
+        {
+            if (failed) {
+                return color ? (ftxui::text("  " + text) | ftxui::color(ftxui::Color::Red))
+                             : ftxui::text("  " + text);
+            }
+            return styled_line("  " + (animate ? animate_ellipsis(text, phase) : text), color);
+        }
+
+        std::string render_done_row(const std::string &label, const std::string &detail, bool color,
+                                    int width)
+        {
+            std::string name = clean(label, width - 1);
+            std::string gap(name.size() < status_column ? status_column - name.size() : 2, ' ');
+            auto rendered = render_element(ftxui::hbox({styled_title(name, color), ftxui::text(gap),
+                                                        styled_done(detail, color)}),
+                                           width, 1);
+            return rendered.empty() ? std::string() : rendered[0] + '\n';
+        }
+
+        ftxui::Element progress_footer(size_t done, size_t total,
+                                       std::chrono::steady_clock::time_point start, bool color)
+        {
+            constexpr size_t bar_width = 20;
+            size_t clamped = std::min(done, total);
+            size_t filled = total > 0 ? (clamped * bar_width) / total : 0;
+            std::string filled_str, empty_str;
+            for (size_t i = 0; i < filled; ++i)
+                filled_str += color ? "\xe2\x94\x81" : "=";
+            for (size_t i = filled; i < bar_width; ++i)
+                empty_str += color ? "\xe2\x94\x80" : "-";
+            double secs =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "  %zu/%zu  %.1fs", clamped, total, secs);
+            if (!color)
+                return ftxui::text("  " + filled_str + empty_str + buf);
+            return ftxui::hbox({ftxui::text("  "),
+                                ftxui::text(filled_str) | ftxui::color(ftxui::Color::Cyan),
+                                ftxui::text(empty_str) | ftxui::color(ftxui::Color::GrayDark),
+                                ftxui::text(buf) | ftxui::color(ftxui::Color::GrayDark)});
         }
 
         std::vector<std::string> render_element(ftxui::Element elem, int width, int height)
@@ -230,16 +345,7 @@ namespace crow {
             platform::enable_ansi();
             frame += "\x1b[" + std::to_string(drawn_) + "A\x1b[J";
         }
-        std::string name = clean(label, width_ - 1);
-        std::string gap(name.size() < 48 ? 48 - name.size() : 2, ' ');
-        std::string state = "done   " + detail;
-        auto name_elem = color_ ? (ftxui::text(name) | ftxui::bold) : ftxui::text(name);
-        auto state_elem =
-            color_ ? (ftxui::text(state) | ftxui::color(ftxui::Color::Green)) : ftxui::text(state);
-        auto rendered =
-            render_element(ftxui::hbox({name_elem, ftxui::text(gap), state_elem}), width_, 1);
-        if (!rendered.empty())
-            frame += rendered[0] + '\n';
+        frame += render_done_row(label, detail, color_, width_);
         out_ << frame;
         drawn_ = 0;
         out_.flush();
@@ -258,34 +364,18 @@ namespace crow {
         size_t column = std::min<size_t>(width_ - 1, std::max<size_t>(48, title.size() + 8));
         std::string gap(column - title.size() - state.size(), ' ');
 
-        ftxui::Element title_elem =
-            color_ ? (ftxui::text(title) | ftxui::bold) : ftxui::text(title);
-        ftxui::Element status_elem = ftxui::text(state);
-        size_t phase = 0;
-        if (state == "running")
-            phase = static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                            std::chrono::steady_clock::now() - start_)
-                                            .count() /
-                                        80);
-        if (color_) {
-            if (state == "running") {
-                status_elem = gradient_text(state, phase);
-            } else if (state == "done") {
-                status_elem = ftxui::text(state) | ftxui::color(ftxui::Color::Green);
-            } else {
-                status_elem = ftxui::text(state) | ftxui::color(ftxui::Color::Red);
-            }
-        }
+        ftxui::Element title_elem = styled_title(title, color_);
+        size_t phase = state == "running" ? animation_phase(start_) : 0;
+        ftxui::Element status_elem = status_badge(state, phase, color_);
 
         ftxui::Elements rows;
         rows.push_back(ftxui::hbox({title_elem, ftxui::text(gap), status_elem}));
         size_t body = std::max<size_t>(tail_.size(), 2);
         for (size_t i = 0; i < body; ++i) {
-            if (i < tail_.size()) {
-                const std::string line =
-                    (tty_ && state == "running") ? animate_ellipsis(tail_[i], phase) : tail_[i];
-                rows.push_back(styled_line("  " + line, color_));
-            } else
+            if (i < tail_.size())
+                rows.push_back(
+                    styled_detail_line(tail_[i], false, tty_ && state == "running", phase, color_));
+            else
                 rows.push_back(ftxui::text(""));
         }
 
@@ -369,27 +459,35 @@ namespace crow {
             return;
         }
         rows_[id].active = false;
+        ++done_count_;
         std::string frame;
         if (tty_ && drawn_) {
             platform::enable_ansi();
             frame += "\x1b[" + std::to_string(drawn_) + "A\x1b[J";
             drawn_ = 0;
         }
-        std::string name = clean(label, width_ - 1);
-        std::string gap(name.size() < 48 ? 48 - name.size() : 2, ' ');
-        std::string state = "done   " + detail;
-        auto name_elem = color_ ? (ftxui::text(name) | ftxui::bold) : ftxui::text(name);
-        auto state_elem =
-            color_ ? (ftxui::text(state) | ftxui::color(ftxui::Color::Green)) : ftxui::text(state);
-        auto rendered =
-            render_element(ftxui::hbox({name_elem, ftxui::text(gap), state_elem}), width_, 1);
-        if (!rendered.empty())
-            frame += rendered[0] + '\n';
+        frame += render_done_row(label, detail, color_, width_);
         out_ << frame;
         if (tty_)
             draw_locked();
         else
             out_.flush();
+    }
+
+    void MultiTaskView::set_total(size_t total)
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        total_ = total;
+        if (tty_)
+            draw_locked();
+    }
+
+    void MultiTaskView::mark_completed()
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        ++done_count_;
+        if (tty_)
+            draw_locked();
     }
 
     void MultiTaskView::close()
@@ -420,10 +518,7 @@ namespace crow {
             return;
         platform::enable_ansi();
         ftxui::Elements elems;
-        size_t phase = static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                               std::chrono::steady_clock::now() - start_)
-                                               .count() /
-                                           80);
+        size_t phase = animation_phase(start_);
         std::vector<size_t> order;
         for (size_t i = 0; i < rows_.size(); ++i)
             if (rows_[i].active)
@@ -433,32 +528,26 @@ namespace crow {
                 return rows_[a].order < rows_[b].order;
             return a < b;
         });
+        bool has_running = false;
         for (size_t idx : order) {
             const auto &r = rows_[idx];
+            if (!r.failed)
+                has_running = true;
             std::string state = r.failed ? "failed" : "running";
             size_t max_title = width_ > static_cast<int>(state.size() + 2)
                                    ? static_cast<size_t>(width_) - state.size() - 2
                                    : 1;
             std::string title = clean(r.title, max_title);
-            size_t target = std::min<size_t>(48, max_title);
+            size_t target = std::min<size_t>(status_column, max_title);
             std::string gap(title.size() < target ? target - title.size() : 2, ' ');
-            auto title_elem = color_ ? (ftxui::text(title) | ftxui::bold) : ftxui::text(title);
-            auto status_elem = ftxui::text(state);
-            if (color_) {
-                status_elem = r.failed ? (ftxui::text(state) | ftxui::color(ftxui::Color::Red))
-                                       : gradient_text(state, phase);
-            }
+            auto title_elem = styled_title(title, color_);
+            auto status_elem = status_badge(state, phase, color_);
             elems.push_back(ftxui::hbox({title_elem, ftxui::text(gap), status_elem}));
-            if (!r.detail.empty()) {
-                if (r.failed) {
-                    elems.push_back(
-                        color_ ? (ftxui::text("  " + r.detail) | ftxui::color(ftxui::Color::Red))
-                               : ftxui::text("  " + r.detail));
-                } else {
-                    elems.push_back(styled_line("  " + animate_ellipsis(r.detail, phase), color_));
-                }
-            }
+            if (!r.detail.empty())
+                elems.push_back(styled_detail_line(r.detail, r.failed, !r.failed, phase, color_));
         }
+        if (total_ > 0 && has_running)
+            elems.push_back(progress_footer(done_count_, total_, start_, color_));
         std::string frame;
         if (drawn_)
             frame += "\x1b[" + std::to_string(drawn_) + 'A';

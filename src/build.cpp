@@ -1132,6 +1132,10 @@ namespace crow {
                     }
                     continue;
                 }
+                if (dep.system)
+                    out += " (system)\n";
+                if (dep.system)
+                    continue;
                 if (!dep.svn.empty())
                     out += " (svn)";
                 else if (!dep.hg.empty())

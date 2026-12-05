@@ -85,6 +85,7 @@ namespace crow {
             d.preset = text_of(t, "preset");
             d.install_component = text_of(t, "install-component");
             d.generator = text_of(t, "generator");
+            d.pkg_config = text_of(t, "pkg-config");
             d.configure_args = list_of(t, "configure-args");
             d.build_args = list_of(t, "build-args");
             d.libs = list_of(t, "libs");
@@ -98,11 +99,22 @@ namespace crow {
                     fail("'optional' must be a boolean");
                 }
             }
+            if (const toml::node *sys = t.get("system")) {
+                if (auto b = sys->value<bool>())
+                    d.system = *b;
+                else
+                    fail("'system' must be a boolean");
+            }
             int sources_count = (!d.git.empty() ? 1 : 0) + (!d.svn.empty() ? 1 : 0) +
                                 (!d.hg.empty() ? 1 : 0) + (!d.url.empty() ? 1 : 0) +
-                                (!d.path.empty() ? 1 : 0);
+                                (!d.path.empty() ? 1 : 0) + (d.system ? 1 : 0);
             if (sources_count != 1)
-                fail("set exactly one of 'git', 'svn', 'hg', 'url', or 'path'");
+                fail("set exactly one of 'git', 'svn', 'hg', 'url', 'path', or 'system = true'");
+            if (d.system &&
+                (!d.tag.empty() || !d.rev.empty() || !d.sha256.empty() || !d.build_system.empty()))
+                fail("'system' cannot be combined with 'tag', 'rev', 'sha256', or 'build-system'");
+            if (!d.system && !d.pkg_config.empty())
+                fail("'pkg-config' is only supported with 'system = true'");
             if (!d.path.empty() && (!d.tag.empty() || !d.rev.empty() || !d.sha256.empty()))
                 fail("'path' cannot be combined with 'tag', 'rev', or 'sha256'");
             if (!d.svn.empty() && !d.tag.empty())
@@ -115,8 +127,10 @@ namespace crow {
                 fail("'url' needs 'sha256'");
             if (!d.build_system.empty() && d.build_system != "cmake" && d.build_system != "make" &&
                 d.build_system != "autotools" && d.build_system != "meson" &&
+                d.build_system != "perl-configure" && d.build_system != "b2" &&
                 d.build_system != "sources" && d.build_system != "none")
-                fail("'build-system' must be cmake, make, autotools, meson, sources or none");
+                fail("'build-system' must be cmake, make, autotools, meson, perl-configure, b2, "
+                     "sources or none");
             return d;
         }
 
@@ -226,9 +240,31 @@ namespace crow {
 
         if (const toml::table *build = root["build"].as_table())
             merge_build_table(m.build, *build);
-        if (const toml::table *target = root["target"].as_table())
-            if (const toml::table *os = (*target)[platform::os_name()].as_table())
+        auto parse_deps_table = [&](const toml::table &deps_table) {
+            std::vector<std::pair<toml::source_position, Dependency>> found;
+            for (const auto &[k, v] : deps_table) {
+                std::string name(k.str());
+                const toml::table *t = v.as_table();
+                if (!t)
+                    throw Error("dependency '" + name + "' must be a table");
+                for (const auto &existing : m.deps)
+                    if (existing.name == name)
+                        throw Error("duplicate dependency '" + name + "'");
+                found.push_back({t->source().begin, dependency(name, *t)});
+            }
+            std::sort(found.begin(), found.end(),
+                      [](const auto &a, const auto &b) { return a.first < b.first; });
+            for (auto &entry : found)
+                m.deps.push_back(std::move(entry.second));
+        };
+
+        if (const toml::table *target = root["target"].as_table()) {
+            if (const toml::table *os = (*target)[platform::os_name()].as_table()) {
                 merge_build_table(m.build, *os);
+                if (const toml::table *os_deps = (*os)["dependencies"].as_table())
+                    parse_deps_table(*os_deps);
+            }
+        }
 
         auto parse_profile = [&](const char *name, ProfileConfig &p) {
             const toml::table *profiles = root["profile"].as_table();
@@ -260,20 +296,8 @@ namespace crow {
         if (m.type == "custom" && m.build.command.empty())
             throw Error(file.string() + ": 'type = \"custom\"' requires [build].command");
 
-        if (const toml::table *deps = root["dependencies"].as_table()) {
-            std::vector<std::pair<toml::source_position, Dependency>> found;
-            for (const auto &[key, node] : *deps) {
-                std::string name(key.str());
-                const toml::table *t = node.as_table();
-                if (!t)
-                    throw Error("dependency '" + name + "' must be a table");
-                found.push_back({t->source().begin, dependency(name, *t)});
-            }
-            std::sort(found.begin(), found.end(),
-                      [](const auto &a, const auto &b) { return a.first < b.first; });
-            for (auto &entry : found)
-                m.deps.push_back(std::move(entry.second));
-        }
+        if (const toml::table *deps = root["dependencies"].as_table())
+            parse_deps_table(*deps);
 
         if (const toml::node *bins_node = root.get("bin")) {
             const toml::array *arr = bins_node->as_array();

@@ -158,7 +158,10 @@ namespace crow::deps_detail {
                         it.disable_recursion_pending();
                     continue;
                 }
-                if (!it->is_regular_file(ec) || it->path().extension() != ".c")
+                if (!it->is_regular_file(ec))
+                    continue;
+                std::string ext = it->path().extension().string();
+                if (ext != ".c" && ext != ".cpp" && ext != ".cc" && ext != ".cxx")
                     continue;
                 if (defines_main(it->path()))
                     continue;
