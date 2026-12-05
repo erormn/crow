@@ -85,6 +85,14 @@ namespace crow {
             return SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
         }
 
+        void enable_ansi()
+        {
+            HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+            DWORD mode = 0;
+            if (GetConsoleMode(out, &mode) && !(mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+                SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+
         int terminal_width()
         {
             CONSOLE_SCREEN_BUFFER_INFO info;
@@ -430,9 +438,10 @@ namespace crow {
                 std::wstring line = widen(command_line(cmd));
                 std::wstring env = environment(cmd.env);
                 std::wstring cwd = cmd.cwd.wstring();
-                BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
-                                              CREATE_UNICODE_ENVIRONMENT, env.data(),
-                                              cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
+                DWORD flags = CREATE_UNICODE_ENVIRONMENT | (sink ? CREATE_NO_WINDOW : 0);
+                BOOL started =
+                    CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, flags, env.data(),
+                                   cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
                 if (write)
                     CloseHandle(write);
                 if (!started) {

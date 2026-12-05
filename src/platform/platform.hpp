@@ -17,6 +17,7 @@ namespace crow::platform {
     std::string shared_library_suffix();
     std::string os_name();
     bool is_terminal();
+    void enable_ansi();
     int terminal_width();
     std::string environment_variable(const char *name);
     std::string ranlib();

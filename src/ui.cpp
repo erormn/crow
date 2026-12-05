@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "platform/platform.hpp"
 #include "report.hpp"
 #include <algorithm>
 #include <cctype>
@@ -202,6 +203,7 @@ namespace crow {
         stop();
         std::lock_guard<std::mutex> lock(mu_);
         if (tty_ && drawn_) {
+            platform::enable_ansi();
             out_ << "\x1b[" << drawn_ << "A\x1b[J";
             drawn_ = 0;
             out_.flush();
@@ -212,8 +214,11 @@ namespace crow {
     {
         stop();
         std::lock_guard<std::mutex> lock(mu_);
-        if (tty_ && drawn_)
-            out_ << "\x1b[" << drawn_ << "A\x1b[J";
+        std::string frame;
+        if (tty_ && drawn_) {
+            platform::enable_ansi();
+            frame += "\x1b[" + std::to_string(drawn_) + "A\x1b[J";
+        }
         std::string name = clean(label, width_ - 1);
         std::string gap(name.size() < 36 ? 36 - name.size() : 1, ' ');
         std::string state = "done   " + detail;
@@ -223,15 +228,19 @@ namespace crow {
         auto rendered =
             render_element(ftxui::hbox({name_elem, ftxui::text(gap), state_elem}), width_, 1);
         if (!rendered.empty())
-            out_ << rendered[0] << '\n';
+            frame += rendered[0] + '\n';
+        out_ << frame;
         drawn_ = 0;
         out_.flush();
     }
 
     void TaskView::draw(const char *status, const char *)
     {
+        std::string frame;
+        if (tty_)
+            platform::enable_ansi();
         if (tty_ && drawn_)
-            out_ << "\x1b[" << drawn_ << 'A';
+            frame += "\x1b[" + std::to_string(drawn_) + 'A';
         const char *erase = tty_ ? "\x1b[2K" : "";
         std::string state = status;
         std::string title = clean(title_, width_ - state.size() - 2);
@@ -267,10 +276,14 @@ namespace crow {
         }
 
         auto rendered = render_element(ftxui::vbox(std::move(rows)), width_, 1 + (int)body);
-        for (const auto &line : rendered)
-            out_ << erase << line << '\n';
+        for (const auto &line : rendered) {
+            frame += erase;
+            frame += line;
+            frame += '\n';
+        }
         if (tty_ && drawn_ > (int)body + 1)
-            out_ << "\x1b[J";
+            frame += "\x1b[J";
+        out_ << frame;
         drawn_ = (int)body + 1;
         out_.flush();
     }
@@ -331,8 +344,10 @@ namespace crow {
             return;
         }
         rows_[id].active = false;
+        std::string frame;
         if (tty_ && drawn_) {
-            out_ << "\x1b[" << drawn_ << "A\x1b[J";
+            platform::enable_ansi();
+            frame += "\x1b[" + std::to_string(drawn_) + "A\x1b[J";
             drawn_ = 0;
         }
         std::string name = clean(label, width_ - 1);
@@ -344,7 +359,8 @@ namespace crow {
         auto rendered =
             render_element(ftxui::hbox({name_elem, ftxui::text(gap), state_elem}), width_, 1);
         if (!rendered.empty())
-            out_ << rendered[0] << '\n';
+            frame += rendered[0] + '\n';
+        out_ << frame;
         if (tty_)
             draw_locked();
         else
@@ -366,6 +382,7 @@ namespace crow {
             if (r.active && r.failed)
                 any_failed = true;
         if (tty_ && drawn_ && !any_failed) {
+            platform::enable_ansi();
             out_ << "\x1b[" << drawn_ << "A\x1b[J";
             drawn_ = 0;
         }
@@ -376,6 +393,7 @@ namespace crow {
     {
         if (!tty_)
             return;
+        platform::enable_ansi();
         ftxui::Elements elems;
         size_t phase = static_cast<size_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                                std::chrono::steady_clock::now() - start_)
@@ -398,21 +416,27 @@ namespace crow {
             if (!r.detail.empty())
                 elems.push_back(styled_line("  " + r.detail, color_));
         }
+        std::string frame;
         if (drawn_)
-            out_ << "\x1b[" << drawn_ << 'A';
+            frame += "\x1b[" + std::to_string(drawn_) + 'A';
         if (elems.empty()) {
             if (drawn_)
-                out_ << "\x1b[J";
+                frame += "\x1b[J";
+            out_ << frame;
             drawn_ = 0;
             out_.flush();
             return;
         }
         int total = static_cast<int>(elems.size());
         auto rendered = render_element(ftxui::vbox(std::move(elems)), width_, total);
-        for (const auto &line : rendered)
-            out_ << "\x1b[2K" << line << '\n';
+        for (const auto &line : rendered) {
+            frame += "\x1b[2K";
+            frame += line;
+            frame += '\n';
+        }
         if (drawn_ > total)
-            out_ << "\x1b[J";
+            frame += "\x1b[J";
+        out_ << frame;
         drawn_ = total;
         out_.flush();
     }

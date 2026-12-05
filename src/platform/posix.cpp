@@ -71,6 +71,10 @@ namespace crow {
             return isatty(STDOUT_FILENO) != 0;
         }
 
+        void enable_ansi()
+        {
+        }
+
         int terminal_width()
         {
             struct winsize ws{};
