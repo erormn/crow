@@ -442,6 +442,19 @@ namespace crow {
         std::string name = url;
         while (!name.empty() && (name.back() == '/' || name.back() == '\\'))
             name.pop_back();
+        if (name.size() > 6 && name.compare(name.size() - 6, 6, "/trunk") == 0)
+            name.resize(name.size() - 6);
+        else {
+            size_t last = name.find_last_of("/\\");
+            if (last != std::string::npos && last > 0) {
+                size_t prev = name.find_last_of("/\\", last - 1);
+                if (prev != std::string::npos) {
+                    std::string parent = name.substr(prev + 1, last - prev - 1);
+                    if (parent == "branches" || parent == "tags")
+                        name.resize(prev);
+                }
+            }
+        }
         name = name.substr(name.find_last_of("/\\:") + 1);
         for (const std::string &suffix : {".git", ".tar.gz", ".tar.xz", ".tgz", ".zip", ".tar"})
             if (name.size() > suffix.size() &&
