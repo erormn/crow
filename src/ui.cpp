@@ -529,10 +529,13 @@ namespace crow {
             return a < b;
         });
         bool has_running = false;
-        for (size_t idx : order) {
-            const auto &r = rows_[idx];
-            if (!r.failed)
+        for (size_t idx : order)
+            if (!rows_[idx].failed)
                 has_running = true;
+        constexpr size_t max_visible = 8;
+        size_t limit = std::min(order.size(), max_visible);
+        for (size_t k = 0; k < limit; ++k) {
+            const auto &r = rows_[order[k]];
             std::string state = r.failed ? "failed" : "running";
             size_t max_title = width_ > static_cast<int>(state.size() + 2)
                                    ? static_cast<size_t>(width_) - state.size() - 2
@@ -545,6 +548,11 @@ namespace crow {
             elems.push_back(ftxui::hbox({title_elem, ftxui::text(gap), status_elem}));
             if (!r.detail.empty())
                 elems.push_back(styled_detail_line(r.detail, r.failed, !r.failed, phase, color_));
+        }
+        if (order.size() > max_visible) {
+            elems.push_back(styled_detail_line("+" + std::to_string(order.size() - max_visible) +
+                                                   " more active",
+                                               false, false, phase, color_));
         }
         if (total_ > 0 && has_running)
             elems.push_back(progress_footer(done_count_, total_, start_, color_));

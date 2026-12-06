@@ -169,9 +169,17 @@ namespace crow::deps_detail {
                 if (it->path().generic_string().find("crow-build") != std::string::npos)
                     continue;
                 if (is_static_lib_file(it->path())) {
-                    fs::copy_file(it->path(), prefix / "lib" / it->path().filename(),
-                                  fs::copy_options::overwrite_existing);
-                    harvested = true;
+                    fs::path dst = prefix / "lib" / it->path().filename();
+                    if (fs::exists(dst, ec)) {
+                        fs::permissions(dst, fs::perms::owner_write, fs::perm_options::add, ec);
+                        fs::remove(dst, ec);
+                    }
+                    ec.clear();
+                    fs::copy_file(it->path(), dst, fs::copy_options::overwrite_existing, ec);
+                    if (!ec) {
+                        fs::permissions(dst, fs::perms::owner_write, fs::perm_options::add, ec);
+                        harvested = true;
+                    }
                 }
             }
             return harvested;
@@ -716,9 +724,17 @@ namespace crow::deps_detail {
                 if (it->path().generic_string().find("crow-build") != std::string::npos)
                     continue;
                 if (is_static_lib_file(it->path())) {
-                    fs::copy_file(it->path(), prefix / "lib" / it->path().filename(),
-                                  fs::copy_options::overwrite_existing);
-                    harvested = true;
+                    fs::path dst = prefix / "lib" / it->path().filename();
+                    if (fs::exists(dst, ec)) {
+                        fs::permissions(dst, fs::perms::owner_write, fs::perm_options::add, ec);
+                        fs::remove(dst, ec);
+                    }
+                    ec.clear();
+                    fs::copy_file(it->path(), dst, fs::copy_options::overwrite_existing, ec);
+                    if (!ec) {
+                        fs::permissions(dst, fs::perms::owner_write, fs::perm_options::add, ec);
+                        harvested = true;
+                    }
                 }
             }
             return harvested;
