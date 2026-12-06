@@ -54,6 +54,15 @@ namespace crow {
                 (fs::exists(src / "Jamroot") || fs::exists(src / "Jamroot.jam") ||
                  fs::exists(src / "boost-build.jam")))
                 return "b2";
+            if (fs::exists(src / "xmake.lua"))
+                return "xmake";
+            if (fs::exists(src / "MODULE.bazel") || fs::exists(src / "WORKSPACE") ||
+                fs::exists(src / "WORKSPACE.bazel"))
+                return "bazel";
+            if (fs::exists(src / "SConstruct"))
+                return "scons";
+            if (fs::exists(src / "premake5.lua") || fs::exists(src / "premake4.lua"))
+                return "premake";
             if (fs::exists(src / "configure") || fs::exists(src / "configure.ac"))
                 return "autotools";
             if (fs::exists(src / "Makefile") || fs::exists(src / "GNUmakefile") ||
@@ -930,10 +939,9 @@ namespace crow {
                 resolved_id = lock[dep.name].resolved;
             }
             fs::path inside = build_root(source, dep.name);
-            std::string system =
-                (!dep.path.empty() && dep.build_system.empty() && fs::exists(source / "crow.toml"))
-                    ? std::string("crow")
-                    : detect(source / inside, dep);
+            std::string system = (dep.build_system.empty() && fs::exists(source / "crow.toml"))
+                                     ? std::string("crow")
+                                     : detect(source / inside, dep);
 
             chain += "\n" + dep.name + " " + resolved_id + " " + system;
             for (const auto *list : {&dep.configure_args, &dep.build_args}) {

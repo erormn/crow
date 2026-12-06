@@ -151,6 +151,32 @@ namespace crow::deps_detail {
             return any_patched;
         }
 
+        bool harvest_static_libs(const fs::path &root, const fs::path &prefix)
+        {
+            bool harvested = false;
+            fs::create_directories(prefix / "lib");
+            std::error_code ec;
+            for (fs::recursive_directory_iterator
+                     it(root, fs::directory_options::skip_permission_denied, ec),
+                 end;
+                 it != end; it.increment(ec)) {
+                if (ec) {
+                    ec.clear();
+                    continue;
+                }
+                if (!it->is_regular_file(ec))
+                    continue;
+                if (it->path().generic_string().find("crow-build") != std::string::npos)
+                    continue;
+                if (is_static_lib_file(it->path())) {
+                    fs::copy_file(it->path(), prefix / "lib" / it->path().filename(),
+                                  fs::copy_options::overwrite_existing);
+                    harvested = true;
+                }
+            }
+            return harvested;
+        }
+
     }
 
     void build_one(const Dependency &dep, const std::string &system, const fs::path &work,
@@ -536,6 +562,83 @@ namespace crow::deps_detail {
             return;
         }
 
+        if (system == "xmake") {
+            Command cfg{{"xmake", "f", "-m", release ? "release" : "debug", "-k", "static", "-y"},
+                        work,
+                        {}};
+            add(cfg, dep.configure_args);
+            steps.phase(Phase::configure);
+            steps.run(cfg, what + " (configure)");
+            steps.configured();
+            steps.phase(Phase::build);
+            Command build{{"xmake", "-j", std::to_string(effective_jobs)}, work, {}};
+            add(build, dep.build_args);
+            steps.run(build, what);
+            steps.phase(Phase::install);
+            Command install_cmd{{"xmake", "install", "-o", to}, work, {}};
+            std::string install_out;
+            if (steps.attempt(install_cmd, install_out) != 0 || !has_static_libs(prefix)) {
+                bool harvested = harvest_static_libs(work, prefix);
+                if (!has_headers(prefix / "include"))
+                    install_headers(work, prefix);
+                if (!harvested && !has_static_libs(prefix))
+                    steps.fail(install_cmd, what + " (install)");
+            }
+            return;
+        }
+
+        if (system == "bazel") {
+            steps.phase(Phase::build);
+            Command build{{"bazel", "build", "-c", release ? "opt" : "dbg",
+                           "--jobs=" + std::to_string(effective_jobs), "//..."},
+                          work,
+                          {}};
+            add(build, dep.configure_args);
+            add(build, dep.build_args);
+            steps.run(build, what);
+            steps.phase(Phase::install);
+            fs::path bin_dir = fs::is_directory(work / "bazel-bin") ? (work / "bazel-bin") : work;
+            std::error_code ec;
+            fs::path canon_bin = fs::weakly_canonical(bin_dir, ec);
+            harvest_static_libs(ec ? bin_dir : canon_bin, prefix);
+            if (!has_headers(prefix / "include"))
+                install_headers(work, prefix);
+            return;
+        }
+
+        if (system == "scons") {
+            steps.phase(Phase::build);
+            Command build{{"scons", "-j", std::to_string(effective_jobs)}, work, {}};
+            add(build, dep.configure_args);
+            add(build, dep.build_args);
+            steps.run(build, what);
+            steps.phase(Phase::install);
+            harvest_static_libs(work, prefix);
+            if (!has_headers(prefix / "include"))
+                install_headers(work, prefix);
+            return;
+        }
+
+        if (system == "premake") {
+            bool has_p5 = fs::exists(work / "premake5.lua");
+            Command cfg = has_p5 ? Command{{"premake5", "gmake2"}, work, {}}
+                                 : Command{{"premake4", "gmake"}, work, {}};
+            add(cfg, dep.configure_args);
+            steps.phase(Phase::configure);
+            steps.run(cfg, what + " (configure)");
+            steps.configured();
+            steps.phase(Phase::build);
+            Command build{
+                {platform::unix_tool("make"), "-j" + std::to_string(effective_jobs)}, work, {}};
+            add(build, dep.build_args);
+            steps.run(build, what);
+            steps.phase(Phase::install);
+            harvest_static_libs(work, prefix);
+            if (!has_headers(prefix / "include"))
+                install_headers(work, prefix);
+            return;
+        }
+
         if ((to + paths).find('$') != std::string::npos)
             throw Error(what + " failed: Make and Autotools cannot build under a path "
                                "containing '$'; move the project");
@@ -621,8 +724,15 @@ namespace crow::deps_detail {
             return harvested;
         };
 
-        Command make{
-            {platform::unix_tool("make"), "-j" + std::to_string(effective_jobs)}, work, env};
+        std::string make_bin = platform::unix_tool("make");
+        if (system == "make" && fs::exists(work / "BSDmakefile") &&
+            !fs::exists(work / "GNUmakefile") && !fs::exists(work / "Makefile")) {
+            std::string bmake_out;
+            if (run_piped({{"bmake", "-V", "MAKE"}, work, env},
+                          [&](const std::string &chunk) { bmake_out += chunk; }) == 0)
+                make_bin = "bmake";
+        }
+        Command make{{make_bin, "-j" + std::to_string(effective_jobs)}, work, env};
         if (system == "make") {
             add(make, tools);
             add(make, dep.configure_args);

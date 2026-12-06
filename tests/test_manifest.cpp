@@ -31,7 +31,7 @@ TEST_CASE("invalid manifests are rejected")
          {"[dependencies.a]\n", "[dependencies.a]\ngit = \"g\"\nurl = \"u\"\n",
           "[dependencies.a]\ngit = \"g\"\ntag = \"t\"\nrev = \"r\"\n",
           "[dependencies.a]\nurl = \"u\"\n", "type = \"x\"\n",
-          "[dependencies.a]\ngit = \"g\"\ntag = \"t\"\nbuild-system = \"scons\"\n",
+          "[dependencies.a]\ngit = \"g\"\ntag = \"t\"\nbuild-system = \"unknown-bs\"\n",
           "[dependencies.\"../x\"]\ngit = \"g\"\ntag = \"t\"\n",
           "[dependencies.\"a/b\"]\ngit = \"g\"\ntag = \"t\"\n"}) {
         CAPTURE(body);

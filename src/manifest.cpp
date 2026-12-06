@@ -129,10 +129,12 @@ namespace crow {
             if (!d.build_system.empty() && d.build_system != "cmake" && d.build_system != "make" &&
                 d.build_system != "autotools" && d.build_system != "meson" &&
                 d.build_system != "perl-configure" && d.build_system != "b2" &&
+                d.build_system != "bazel" && d.build_system != "xmake" &&
+                d.build_system != "scons" && d.build_system != "premake" &&
                 d.build_system != "sources" && d.build_system != "custom" &&
                 d.build_system != "none")
                 fail("'build-system' must be cmake, make, autotools, meson, perl-configure, b2, "
-                     "sources, custom or none");
+                     "bazel, xmake, scons, premake, sources, custom or none");
             return d;
         }
 
