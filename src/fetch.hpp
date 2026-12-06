@@ -10,9 +10,12 @@ namespace crow {
     };
     using Lock = std::map<std::string, Locked>;
 
+    using FetchProgress = std::function<void(const std::string &)>;
+
     Lock load_lock(const std::filesystem::path &file);
     void save_lock(const std::filesystem::path &file, const Lock &lock);
-    std::filesystem::path fetch(const Dependency &dep, Lock &lock);
+    std::filesystem::path fetch(const Dependency &dep, Lock &lock, FetchProgress on_progress = {});
+    std::string parse_fetch_progress(const std::string &line);
     bool is_cached(const Dependency &dep, const Lock &lock);
 
     struct FetchOutcome {

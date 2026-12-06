@@ -1,4 +1,4 @@
-#include "ui.hpp"
+﻿#include "ui.hpp"
 #include "platform/platform.hpp"
 #include "report.hpp"
 #include <algorithm>
@@ -241,6 +241,28 @@ namespace crow {
             return rendered.empty() ? std::string() : rendered[0] + '\n';
         }
 
+        std::string osc_progress(int state, int percent)
+        {
+            if (state == 0)
+                return "\x1b]9;4;0;0\x07";
+            int clamped = std::max(0, std::min(100, percent));
+            return "\x1b]9;4;" + std::to_string(state) + ";" + std::to_string(clamped) + "\x07";
+        }
+
+        std::string format_elapsed(double secs)
+        {
+            if (secs < 0.0)
+                secs = 0.0;
+            char buf[32];
+            if (secs >= 60.0) {
+                int total = static_cast<int>(secs);
+                std::snprintf(buf, sizeof(buf), "%dm%02ds", total / 60, total % 60);
+            } else {
+                std::snprintf(buf, sizeof(buf), "%.1fs", secs);
+            }
+            return buf;
+        }
+
     }
 
     TaskView::TaskView(std::ostream &out, std::string title, bool tty, bool color, int width)
@@ -316,11 +338,22 @@ namespace crow {
             tail_.pop_front();
     }
 
+    void TaskView::set_progress(int current, int total)
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        progress_current_ = current;
+        progress_total_ = total;
+    }
+
     void TaskView::finish(bool ok)
     {
         stop();
         std::lock_guard<std::mutex> lock(mu_);
         draw(ok ? "done" : "failed", ok ? "32" : "31");
+        if (tty_ && color_ && osc_emitted_) {
+            out_ << osc_progress(0, 0);
+            osc_emitted_ = false;
+        }
         out_.flush();
     }
 
@@ -332,6 +365,10 @@ namespace crow {
             platform::enable_ansi();
             out_ << "\x1b[" << drawn_ << "A\x1b[J";
             drawn_ = 0;
+            if (color_ && osc_emitted_) {
+                out_ << osc_progress(0, 0);
+                osc_emitted_ = false;
+            }
             out_.flush();
         }
     }
@@ -346,6 +383,10 @@ namespace crow {
             frame += "\x1b[" + std::to_string(drawn_) + "A\x1b[J";
         }
         frame += render_done_row(label, detail, color_, width_);
+        if (tty_ && color_ && osc_emitted_) {
+            frame += osc_progress(0, 0);
+            osc_emitted_ = false;
+        }
         out_ << frame;
         drawn_ = 0;
         out_.flush();
@@ -387,6 +428,12 @@ namespace crow {
         }
         if (tty_ && drawn_ > (int)body + 1)
             frame += "\x1b[J";
+        if (tty_ && color_ && state == "running" && progress_total_ > 0) {
+            int pct = static_cast<int>((static_cast<long long>(progress_current_) * 100LL) /
+                                       progress_total_);
+            frame += osc_progress(1, pct);
+            osc_emitted_ = true;
+        }
         out_ << frame;
         drawn_ = (int)body + 1;
         out_.flush();
@@ -418,8 +465,10 @@ namespace crow {
     {
         std::lock_guard<std::mutex> lock(mu_);
         size_t id = rows_.size();
+        auto now = std::chrono::steady_clock::now();
         rows_.push_back({clean(title, width_ - 2), "",
-                         order == static_cast<size_t>(-1) ? id : order, true, false});
+                         order == static_cast<size_t>(-1) ? id : order, true, false, now, now, 0,
+                         0});
         if (tty_)
             draw_locked();
         return id;
@@ -431,6 +480,9 @@ namespace crow {
         if (id >= rows_.size() || !rows_[id].active)
             return;
         rows_[id].title = clean(title, width_ - 2);
+        rows_[id].sub_done = 0;
+        rows_[id].sub_total = 0;
+        rows_[id].last_update = std::chrono::steady_clock::now();
         if (tty_)
             draw_locked();
     }
@@ -441,6 +493,24 @@ namespace crow {
         if (id >= rows_.size() || !rows_[id].active)
             return;
         rows_[id].detail = clean(status_line, width_ - 3);
+        rows_[id].last_update = std::chrono::steady_clock::now();
+        int cur = 0, tot = 0;
+        if (parse_sub_progress(status_line, cur, tot)) {
+            rows_[id].sub_done = cur;
+            rows_[id].sub_total = tot;
+        }
+        if (tty_)
+            draw_locked();
+    }
+
+    void MultiTaskView::set_progress(size_t id, int done, int total)
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (id >= rows_.size() || !rows_[id].active)
+            return;
+        rows_[id].sub_done = done;
+        rows_[id].sub_total = total;
+        rows_[id].last_update = std::chrono::steady_clock::now();
         if (tty_)
             draw_locked();
     }
@@ -454,8 +524,14 @@ namespace crow {
         if (!ok) {
             rows_[id].failed = true;
             rows_[id].detail = clean(detail, width_ - 3);
-            if (tty_)
+            if (tty_) {
+                if (color_ && total_ > 0) {
+                    int pct = static_cast<int>((done_count_ * 100) / total_);
+                    out_ << osc_progress(2, pct);
+                    osc_emitted_ = true;
+                }
                 draw_locked();
+            }
             return;
         }
         rows_[id].active = false;
@@ -509,6 +585,10 @@ namespace crow {
             out_ << "\x1b[" << drawn_ << "A\x1b[J";
             drawn_ = 0;
         }
+        if (tty_ && color_ && osc_emitted_) {
+            out_ << osc_progress(0, 0);
+            osc_emitted_ = false;
+        }
         out_.flush();
     }
 
@@ -534,6 +614,7 @@ namespace crow {
                 has_running = true;
         constexpr size_t max_visible = 8;
         size_t limit = std::min(order.size(), max_visible);
+        auto now = std::chrono::steady_clock::now();
         for (size_t k = 0; k < limit; ++k) {
             const auto &r = rows_[order[k]];
             std::string state = r.failed ? "failed" : "running";
@@ -545,7 +626,19 @@ namespace crow {
             std::string gap(title.size() < target ? target - title.size() : 2, ' ');
             auto title_elem = styled_title(title, color_);
             auto status_elem = status_badge(state, phase, color_);
-            elems.push_back(ftxui::hbox({title_elem, ftxui::text(gap), status_elem}));
+            ftxui::Elements row_elems = {title_elem, ftxui::text(gap), status_elem};
+            if (!r.failed) {
+                double elapsed = std::chrono::duration<double>(now - r.started).count();
+                double idle = std::chrono::duration<double>(now - r.last_update).count();
+                std::string timer_str = "  " + format_elapsed(elapsed);
+                auto timer_elem = ftxui::text(timer_str);
+                if (color_) {
+                    timer_elem = timer_elem | ftxui::color(idle >= 30.0 ? ftxui::Color::Yellow
+                                                                        : ftxui::Color::GrayDark);
+                }
+                row_elems.push_back(timer_elem);
+            }
+            elems.push_back(ftxui::hbox(std::move(row_elems)));
             if (!r.detail.empty())
                 elems.push_back(styled_detail_line(r.detail, r.failed, !r.failed, phase, color_));
         }
@@ -576,6 +669,18 @@ namespace crow {
         }
         if (drawn_ > total)
             frame += "\x1b[J";
+        if (color_ && total_ > 0 && has_running) {
+            double frac_sum = static_cast<double>(done_count_);
+            for (size_t idx : order) {
+                if (!rows_[idx].failed && rows_[idx].sub_total > 0) {
+                    frac_sum += static_cast<double>(rows_[idx].sub_done) /
+                                static_cast<double>(rows_[idx].sub_total);
+                }
+            }
+            int pct = static_cast<int>((frac_sum * 100.0) / static_cast<double>(total_));
+            frame += osc_progress(1, pct);
+            osc_emitted_ = true;
+        }
         out_ << frame;
         drawn_ = total;
         out_.flush();
@@ -712,6 +817,8 @@ namespace crow {
              }},
             {"Tools",
              {
+                 {"doctor", ""},
+                 {"size", "[--release] [--bin <name>]"},
                  {"self-update", "[--force]"},
                  {"--version", ""},
              }},
@@ -855,6 +962,286 @@ namespace crow {
             render_element(ftxui::vbox(std::move(elems)), w, static_cast<int>(lines.size()));
         for (const auto &line : rendered)
             out << line << '\n';
+    }
+
+    namespace {
+
+        std::string format_bytes(std::uint64_t bytes)
+        {
+            char buf[32];
+            if (bytes >= 1024ULL * 1024ULL * 1024ULL) {
+                std::snprintf(buf, sizeof(buf), "%.2f GB",
+                              static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+            } else if (bytes >= 1024ULL * 1024ULL) {
+                std::snprintf(buf, sizeof(buf), "%.2f MB",
+                              static_cast<double>(bytes) / (1024.0 * 1024.0));
+            } else if (bytes >= 1024ULL) {
+                std::snprintf(buf, sizeof(buf), "%.1f KB", static_cast<double>(bytes) / 1024.0);
+            } else {
+                std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+            }
+            return buf;
+        }
+
+    }
+
+    void render_size_report(std::ostream &out, const std::string &title, std::uint64_t binary_bytes,
+                            const std::string &sections_line, const std::vector<SizeEntry> &entries,
+                            bool color, int width)
+    {
+        std::vector<SizeEntry> sorted = entries;
+        std::sort(sorted.begin(), sorted.end(),
+                  [](const SizeEntry &a, const SizeEntry &b) { return a.bytes > b.bytes; });
+
+        std::uint64_t total_inputs = 0;
+        size_t max_label = 0;
+        for (const auto &e : sorted) {
+            total_inputs += e.bytes;
+            max_label = std::max(max_label, e.label.size());
+        }
+
+        std::string extra;
+        if (total_inputs > 0) {
+            if (total_inputs > binary_bytes && binary_bytes > 0) {
+                int stripped_pct =
+                    static_cast<int>(((total_inputs - binary_bytes) * 100ULL) / total_inputs);
+                extra = " (" + format_bytes(total_inputs) + " inputs Â· " +
+                        std::to_string(stripped_pct) + "% stripped)";
+            } else {
+                extra = " (" + format_bytes(total_inputs) + " inputs)";
+            }
+        }
+
+        constexpr size_t bar_w = 24;
+        if (!color) {
+            out << title << '\n';
+            out << "  Binary: " << format_bytes(binary_bytes) << extra << '\n';
+            if (!sections_line.empty())
+                out << "  " << sections_line << '\n';
+            for (const auto &e : sorted) {
+                double pct = total_inputs > 0 ? (static_cast<double>(e.bytes) * 100.0) /
+                                                    static_cast<double>(total_inputs)
+                                              : 0.0;
+                size_t filled =
+                    total_inputs > 0 ? static_cast<size_t>((e.bytes * bar_w) / total_inputs) : 0;
+                filled = std::min(filled, bar_w);
+                std::string bar(filled, '#');
+                bar += std::string(bar_w - filled, '-');
+                std::string lpad(max_label - e.label.size() + 2, ' ');
+                std::string sz = format_bytes(e.bytes);
+                std::string spad(sz.size() < 10 ? 10 - sz.size() : 1, ' ');
+                char pbuf[16];
+                std::snprintf(pbuf, sizeof(pbuf), "(%5.1f%%)", pct);
+                out << "  " << e.label << lpad << bar << spad << sz << "  " << pbuf << '\n';
+            }
+            return;
+        }
+
+        ensure_truecolor();
+        size_t max_row_len = std::string("Binary: " + format_bytes(binary_bytes) + extra).size();
+        if (!sections_line.empty())
+            max_row_len = std::max(max_row_len, sections_line.size());
+        max_row_len = std::max(max_row_len, max_label + 2 + bar_w + 10 + 10);
+        int card_w = std::min(std::max(width, 52), std::max(48, static_cast<int>(max_row_len) + 4));
+
+        ftxui::Elements rows;
+        rows.push_back(ftxui::hbox({
+            ftxui::text(" Binary: ") | ftxui::color(ftxui::Color::GrayDark),
+            ftxui::text(format_bytes(binary_bytes)) | ftxui::bold,
+            ftxui::text(extra + " ") | ftxui::color(ftxui::Color::GrayDark),
+        }));
+        if (!sections_line.empty()) {
+            rows.push_back(ftxui::text(" " + sections_line + " ") |
+                           ftxui::color(ftxui::Color::GrayDark));
+        }
+        if (!sorted.empty())
+            rows.push_back(ftxui::text(""));
+
+        for (const auto &e : sorted) {
+            double pct = total_inputs > 0 ? (static_cast<double>(e.bytes) * 100.0) /
+                                                static_cast<double>(total_inputs)
+                                          : 0.0;
+            size_t filled =
+                total_inputs > 0 ? static_cast<size_t>((e.bytes * bar_w) / total_inputs) : 0;
+            if (filled == 0 && e.bytes > 0)
+                filled = 1;
+            filled = std::min(filled, bar_w);
+
+            std::string full_str, empty_str;
+            for (size_t i = 0; i < filled; ++i)
+                full_str += "\xe2\x96\x88";
+            for (size_t i = filled; i < bar_w; ++i)
+                empty_str += "\xe2\x96\x91";
+
+            ftxui::Color bar_color = e.is_project  ? ftxui::Color::Cyan
+                                     : pct >= 40.0 ? ftxui::Color::Yellow
+                                     : pct >= 15.0 ? ftxui::Color::Green
+                                                   : ftxui::Color::Blue;
+
+            std::string lpad(max_label - e.label.size() + 2, ' ');
+            std::string sz = format_bytes(e.bytes);
+            std::string spad(sz.size() < 10 ? 10 - sz.size() : 1, ' ');
+            char pbuf[16];
+            std::snprintf(pbuf, sizeof(pbuf), "(%5.1f%%)", pct);
+
+            rows.push_back(ftxui::hbox({
+                ftxui::text(" "),
+                ftxui::text(e.label + lpad) |
+                    (e.is_project ? ftxui::bold : ftxui::color(ftxui::Color::GrayLight)),
+                ftxui::text(full_str) | ftxui::color(bar_color),
+                ftxui::text(empty_str) | ftxui::color(ftxui::Color::GrayDark),
+                ftxui::text(spad + sz + "  ") | ftxui::bold,
+                ftxui::text(std::string(pbuf) + " ") | ftxui::color(ftxui::Color::GrayDark),
+            }));
+        }
+
+        int h = static_cast<int>(rows.size()) + 3;
+        auto doc = ftxui::vbox({
+            styled_title(title, true),
+            ftxui::vbox(std::move(rows)) | ftxui::borderRounded |
+                ftxui::color(ftxui::Color::GrayDark),
+        });
+        auto rendered = render_element(std::move(doc), card_w, h);
+        for (const auto &line : rendered)
+            out << line << '\n';
+    }
+
+    void render_doctor_report(std::ostream &out, const std::string &title,
+                              const std::vector<DoctorRow> &rows_in, bool color, int width)
+    {
+        size_t max_label = 0;
+        size_t max_status = 0;
+        for (const auto &r : rows_in) {
+            max_label = std::max(max_label, r.label.size());
+            max_status = std::max(max_status, r.status.size());
+        }
+
+        if (!color) {
+            out << title << '\n';
+            std::string cur_sec;
+            for (const auto &r : rows_in) {
+                if (r.section != cur_sec) {
+                    cur_sec = r.section;
+                    out << "\n  " << cur_sec << ":\n";
+                }
+                std::string lpad(max_label - r.label.size() + 2, ' ');
+                std::string spad(max_status - r.status.size() + 2, ' ');
+                out << "    " << r.label << lpad << "[" << r.status << "]" << spad << r.detail
+                    << '\n';
+            }
+            return;
+        }
+
+        ensure_truecolor();
+        size_t max_w = 0;
+        for (const auto &r : rows_in)
+            max_w = std::max(max_w, max_label + max_status + r.detail.size() + 10);
+        int card_w = std::min(std::max(width, 52), std::max(48, static_cast<int>(max_w) + 4));
+
+        ftxui::Elements rows;
+        std::string cur_sec;
+        for (const auto &r : rows_in) {
+            if (r.section != cur_sec) {
+                if (!cur_sec.empty())
+                    rows.push_back(ftxui::text(""));
+                cur_sec = r.section;
+                rows.push_back(ftxui::text(" " + cur_sec + " ") | ftxui::color(ftxui::Color::Cyan) |
+                               ftxui::bold);
+            }
+            std::string lpad(max_label - r.label.size() + 2, ' ');
+            std::string spad(max_status - r.status.size() + 2, ' ');
+            ftxui::Color sc = r.status == "OK"         ? ftxui::Color::Green
+                              : r.status == "MISSING"  ? ftxui::Color::Red
+                              : r.status == "OPTIONAL" ? ftxui::Color::Yellow
+                                                       : ftxui::Color::Cyan;
+            rows.push_back(ftxui::hbox({
+                ftxui::text("  " + r.label + lpad) | ftxui::color(ftxui::Color::GrayLight),
+                ftxui::text(r.status) | ftxui::color(sc) | ftxui::bold,
+                ftxui::text(spad + r.detail + " ") | ftxui::color(ftxui::Color::GrayDark),
+            }));
+        }
+
+        int h = static_cast<int>(rows.size()) + 3;
+        auto doc = ftxui::vbox({
+            styled_title(title, true),
+            ftxui::vbox(std::move(rows)) | ftxui::borderRounded |
+                ftxui::color(ftxui::Color::GrayDark),
+        });
+        auto rendered = render_element(std::move(doc), card_w, h);
+        for (const auto &line : rendered)
+            out << line << '\n';
+    }
+
+    void render_test_summary(std::ostream &out, const std::string &title,
+                             const std::vector<TestCaseResult> &results, double total_s, bool color,
+                             int width)
+    {
+        int passed = 0;
+        int failed = 0;
+        size_t max_label = 0;
+        for (const auto &r : results) {
+            if (r.passed)
+                ++passed;
+            else
+                ++failed;
+            max_label = std::max(max_label, r.label.size());
+        }
+        int total = static_cast<int>(results.size());
+
+        if (!color) {
+            out << title << '\n';
+            for (const auto &r : results) {
+                std::string lpad(max_label - r.label.size() + 2, ' ');
+                std::string tag = r.passed ? (r.duration_s >= 5.0 ? "SLOW" : "PASS") : "FAIL";
+                out << "  " << tag << "  " << r.label << lpad << "(" << format_elapsed(r.duration_s)
+                    << ")\n";
+                if (!r.passed && !r.output.empty())
+                    out << r.output << '\n';
+            }
+            out << "  " << passed << "/" << total << " passed\n";
+            out << "  " << (failed == 0 ? "Done" : "Failed") << " (in " << format_elapsed(total_s)
+                << ")\n";
+            return;
+        }
+
+        ensure_truecolor();
+        int w = std::max(width, 40);
+        ftxui::Elements rows;
+        rows.push_back(styled_title(title, true));
+        for (const auto &r : results) {
+            std::string lpad(max_label - r.label.size() + 2, ' ');
+            std::string tag = r.passed ? (r.duration_s >= 5.0 ? "SLOW" : "PASS") : "FAIL";
+            ftxui::Color tc = !r.passed             ? ftxui::Color::Red
+                              : r.duration_s >= 5.0 ? ftxui::Color::Yellow
+                                                    : ftxui::Color::Green;
+            rows.push_back(ftxui::hbox({
+                ftxui::text("  "),
+                ftxui::text(tag) | ftxui::color(tc) | ftxui::bold,
+                ftxui::text("  " + r.label + lpad) | ftxui::color(ftxui::Color::GrayLight),
+                ftxui::text("(" + format_elapsed(r.duration_s) + ")") |
+                    ftxui::color(ftxui::Color::GrayDark),
+            }));
+        }
+        rows.push_back(
+            ftxui::text("  " + std::to_string(passed) + "/" + std::to_string(total) + " passed") |
+            ftxui::color(failed == 0 ? ftxui::Color::Green : ftxui::Color::Red) | ftxui::bold);
+        rows.push_back(ftxui::text("  " + std::string(failed == 0 ? "Done" : "Failed") + " (in " +
+                                   format_elapsed(total_s) + ")") |
+                       ftxui::color(failed == 0 ? ftxui::Color::Green : ftxui::Color::Red));
+        int h = static_cast<int>(rows.size());
+        auto rendered = render_element(ftxui::vbox(std::move(rows)), w, h);
+        for (const auto &line : rendered)
+            out << line << '\n';
+
+        for (const auto &r : results) {
+            if (!r.passed && !r.output.empty()) {
+                auto err_lines = extract_error_lines(r.output, 20);
+                std::vector<std::string> block = {"  " + r.label + ":"};
+                for (const auto &l : err_lines)
+                    block.push_back("    " + l);
+                render_lines(out, block, true, width);
+            }
+        }
     }
 
 }

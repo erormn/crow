@@ -208,6 +208,93 @@ TEST_CASE("render_dep_info formats aligned fields and card")
     CHECK(colored.str().find("zlib") != std::string::npos);
 }
 
+TEST_CASE("render_size_report formats binary breakdown in plain and colored modes")
+{
+    std::vector<SizeEntry> entries = {
+        {"app (project)", 50 * 1024, true},
+        {"sqlite3", 950 * 1024, false},
+        {"zlib", 100 * 1024, false},
+    };
+    std::ostringstream plain;
+    render_size_report(plain, "[size] app (release)", 550 * 1024,
+                       "Sections: text 400.0 KB · data 80.0 KB · bss 12.0 KB", entries, false, 100);
+    std::string p = plain.str();
+    CHECK(p.find('\x1b') == std::string::npos);
+    CHECK(p.find("Binary: 550.0 KB") != std::string::npos);
+    CHECK(p.find("50% stripped") != std::string::npos);
+    size_t pos_sqlite = p.find("sqlite3");
+    size_t pos_zlib = p.find("zlib");
+    size_t pos_app = p.find("app (project)");
+    REQUIRE(pos_sqlite != std::string::npos);
+    REQUIRE(pos_zlib != std::string::npos);
+    REQUIRE(pos_app != std::string::npos);
+    CHECK(pos_sqlite < pos_zlib);
+    CHECK(pos_zlib < pos_app);
+
+    std::ostringstream colored;
+    render_size_report(colored, "[size] app (release)", 550 * 1024, "", entries, true, 100);
+    CHECK(colored.str().find("\x1b[") != std::string::npos);
+    CHECK(colored.str().find("\xe2\x95\xad") != std::string::npos);
+    CHECK(colored.str().find("Binary:") != std::string::npos);
+    CHECK(colored.str().find("sqlite3") != std::string::npos);
+}
+
+TEST_CASE("MultiTaskView renders elapsed timer and OSC 9-4 progress")
+{
+    std::ostringstream out;
+    MultiTaskView view(out, true, true, 100);
+    view.set_total(2);
+    size_t id = view.add("abseil-cpp (git) (bazel)", 0);
+    view.update(id, "[412 / 2,579] Compiling log.cc");
+    std::string active = out.str();
+    CHECK(active.find("s") != std::string::npos);
+    CHECK(active.find("\x1b]9;4;1;") != std::string::npos);
+    out.str("");
+    view.close();
+    CHECK(out.str().find("\x1b]9;4;0;0\x07") != std::string::npos);
+}
+
+TEST_CASE("render_doctor_report renders sections and status pills")
+{
+    std::vector<DoctorRow> rows = {
+        {"Toolchain", "C compiler", "OK", "clang 19.1.0"},
+        {"Build Systems", "Bazel", "OPTIONAL", "bazel not found"},
+    };
+    std::ostringstream plain;
+    render_doctor_report(plain, "[doctor] crow 0.4.1", rows, false, 80);
+    CHECK(plain.str().find('\x1b') == std::string::npos);
+    CHECK(plain.str().find("[OK]") != std::string::npos);
+
+    std::ostringstream colored;
+    render_doctor_report(colored, "[doctor] crow 0.4.1", rows, true, 80);
+    CHECK(colored.str().find("\x1b[") != std::string::npos);
+    CHECK(colored.str().find("\xe2\x95\xad") != std::string::npos);
+    CHECK(colored.str().find("Toolchain") != std::string::npos);
+    CHECK(colored.str().find("clang 19.1.0") != std::string::npos);
+}
+
+TEST_CASE("render_test_summary renders PASS, SLOW, and FAIL results")
+{
+    std::vector<TestCaseResult> results = {
+        {"tests/test_ok.cpp", true, 0.2, ""},
+        {"tests/test_slow.cpp", true, 6.1, ""},
+        {"tests/test_bad.cpp", false, 0.4, "assertion failed\nerror: expected 1"},
+    };
+    std::ostringstream plain;
+    render_test_summary(plain, "[test] app (debug)", results, 6.7, false, 80);
+    CHECK(plain.str().find('\x1b') == std::string::npos);
+    CHECK(plain.str().find("PASS") != std::string::npos);
+    CHECK(plain.str().find("SLOW") != std::string::npos);
+    CHECK(plain.str().find("FAIL") != std::string::npos);
+    CHECK(plain.str().find("2/3 passed") != std::string::npos);
+
+    std::ostringstream colored;
+    render_test_summary(colored, "[test] app (debug)", results, 6.7, true, 80);
+    CHECK(colored.str().find("\x1b[") != std::string::npos);
+    CHECK(colored.str().find("2/3 passed") != std::string::npos);
+    CHECK(colored.str().find("expected 1") != std::string::npos);
+}
+
 TEST_CASE("render_tree preserves plain text and colorizes connectors when enabled")
 {
     std::string sample = "app 0.1.0\n├── zlib v1.3.1 (git)\n└── fmt 10.2.1\n";

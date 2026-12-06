@@ -569,6 +569,7 @@ namespace crow {
                     write_file(stamp, stamp_text);
                     std::lock_guard<std::mutex> lk(mu);
                     ++result.up_to_date;
+                    ++result.global_cached;
                     ++completed;
                     items[i].state = State::Done;
                     if (items[i].ui_id != static_cast<size_t>(-1)) {
@@ -602,6 +603,7 @@ namespace crow {
                     earlier_prefixes.push_back(items[p].prefix);
 
                 std::string detail;
+                int dep_warns = 0;
                 if (items[i].system == "none") {
                     auto began = std::chrono::steady_clock::now();
                     deps_detail::install_headers(source, prefix);
@@ -641,6 +643,7 @@ namespace crow {
                         }
                     }
                     detail = steps.done_detail();
+                    dep_warns = steps.warnings();
                 }
 
                 write_file(stamp, stamp_text);
@@ -650,6 +653,7 @@ namespace crow {
 
                 std::lock_guard<std::mutex> lk(mu);
                 ++result.rebuilt;
+                result.dep_warnings += dep_warns;
                 ++completed;
                 items[i].state = State::Done;
                 ui.finish_task(id, true,
@@ -734,7 +738,10 @@ namespace crow {
                                 local_lock = lock;
                             }
                             try {
-                                fs::path src = fetch(*active_deps[pick], local_lock);
+                                fs::path src = fetch(*active_deps[pick], local_lock,
+                                                     [&](const std::string &status) {
+                                                         ui.update(items[pick].ui_id, status);
+                                                     });
                                 std::lock_guard<std::mutex> lk(mu);
                                 items[pick].source = src;
                                 items[pick].locked = local_lock[active_deps[pick]->name];
@@ -832,8 +839,12 @@ namespace crow {
             ui.close();
             for (size_t i = 0; i < n; ++i) {
                 if (items[i].state == State::Failed) {
-                    if (!items[i].error_output.empty())
-                        std::cout << items[i].error_output;
+                    fs::path log_p = deps / (active_deps[i]->name + ".log");
+                    std::string log_text =
+                        fs::exists(log_p) ? read_file(log_p) : items[i].error_output;
+                    auto err_lines = extract_error_lines(log_text, 16);
+                    if (!err_lines.empty())
+                        render_lines(std::cout, err_lines, color, platform::terminal_width());
                     throw Error(items[i].error);
                 }
             }
@@ -930,7 +941,8 @@ namespace crow {
             } else {
                 try {
                     prep.line("Fetching...");
-                    source = fetch(dep, lock);
+                    source =
+                        fetch(dep, lock, [&](const std::string &status) { prep.replace(status); });
                 } catch (...) {
                     prep.clear();
                     throw;
@@ -961,8 +973,10 @@ namespace crow {
                 prep.clear();
                 write_file(stamp, chain);
                 ++result.up_to_date;
+                ++result.global_cached;
             } else {
                 ++result.rebuilt;
+                int dep_warns = 0;
                 fs::path work = deps / (dep.name + ".src");
                 fs::remove(stamp);
                 remove_tree(prefix);
@@ -1025,7 +1039,9 @@ namespace crow {
                     steps.done("[" + std::to_string(index) + "/" +
                                std::to_string(active_deps.size()) + "] " + dep.name + version +
                                " (" + dep_source_kind(dep) + ") (" + system + ")");
+                    dep_warns = steps.warnings();
                 }
+                result.dep_warnings += dep_warns;
                 write_file(stamp, chain);
                 save_to_global_cache(cache_dir, prefix);
                 if (system != "none")

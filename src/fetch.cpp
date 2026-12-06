@@ -59,7 +59,83 @@ namespace crow {
         return "path";
     }
 
-    fs::path fetch(const Dependency &dep, Lock &lock)
+    std::string parse_fetch_progress(const std::string &raw)
+    {
+        size_t first = raw.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos)
+            return {};
+        size_t last = raw.find_last_not_of(" \t\r\n");
+        std::string line = raw.substr(first, last - first + 1);
+
+        auto format_git = [&](const char *prefix, const char *verb) -> std::string {
+            if (line.rfind(prefix, 0) != 0)
+                return {};
+            size_t lp = line.find('(');
+            size_t rp = line.find(')', lp == std::string::npos ? 0 : lp);
+            size_t pct_pos = line.find('%');
+            std::string pct;
+            if (pct_pos != std::string::npos) {
+                size_t pstart = pct_pos;
+                while (pstart > 0 && std::isdigit(static_cast<unsigned char>(line[pstart - 1])))
+                    --pstart;
+                if (pstart < pct_pos)
+                    pct = line.substr(pstart, pct_pos - pstart + 1);
+            }
+            std::string frac = (lp != std::string::npos && rp != std::string::npos && rp > lp)
+                                   ? line.substr(lp, rp - lp + 1)
+                                   : std::string();
+            std::string out = verb;
+            if (!pct.empty())
+                out += " " + pct;
+            if (!frac.empty())
+                out += " " + frac;
+            size_t comma = line.find(", ", rp == std::string::npos ? 0 : rp);
+            if (comma != std::string::npos) {
+                std::string tail = line.substr(comma + 2);
+                size_t done_pos = tail.find(", done.");
+                if (done_pos != std::string::npos)
+                    tail.resize(done_pos);
+                size_t pipe = tail.find(" | ");
+                if (pipe != std::string::npos)
+                    tail.replace(pipe, 3, " · ");
+                if (!tail.empty())
+                    out += " · " + tail;
+            }
+            return out;
+        };
+
+        if (auto s = format_git("Receiving objects:", "Downloading"); !s.empty())
+            return s;
+        if (auto s = format_git("Resolving deltas:", "Resolving deltas"); !s.empty())
+            return s;
+        if (line.rfind("Counting objects:", 0) == 0 || line.rfind("Compressing objects:", 0) == 0)
+            return line;
+
+        std::istringstream iss(line);
+        std::vector<std::string> cols;
+        for (std::string tok; iss >> tok;)
+            cols.push_back(std::move(tok));
+        auto is_digits = [](const std::string &s) {
+            if (s.empty())
+                return false;
+            for (unsigned char c : s)
+                if (!std::isdigit(c))
+                    return false;
+            return true;
+        };
+        if (cols.size() >= 7 && is_digits(cols[0]) && is_digits(cols[2])) {
+            int pct = std::atoi(cols[0].c_str());
+            if (pct >= 0 && pct <= 100 && cols[3] != "0") {
+                if (cols[1] != "0" && cols[1] != "--:--:--")
+                    return "Downloading " + cols[3] + " / " + cols[1] + " (" + cols[6] + "/s) [" +
+                           cols[0] + "%]";
+                return "Downloading " + cols[3] + " (" + cols[6] + "/s)";
+            }
+        }
+        return {};
+    }
+
+    fs::path fetch(const Dependency &dep, Lock &lock, FetchProgress on_progress)
     {
         bool is_git = !dep.git.empty();
         bool is_svn = !dep.svn.empty();
@@ -113,6 +189,27 @@ namespace crow {
         fs::remove(log, ec_init);
         std::string what = "fetching " + dep.name;
         std::string resolved = wanted;
+        std::string progress_buf;
+        std::string last_progress;
+        auto feed_progress = [&](const std::string &chunk) {
+            if (!on_progress)
+                return;
+            progress_buf += chunk;
+            size_t pos = 0;
+            while (pos < progress_buf.size()) {
+                size_t sep = progress_buf.find_first_of("\r\n", pos);
+                if (sep == std::string::npos)
+                    break;
+                std::string seg = progress_buf.substr(pos, sep - pos);
+                std::string msg = parse_fetch_progress(seg);
+                if (!msg.empty() && msg != last_progress) {
+                    last_progress = msg;
+                    on_progress(msg);
+                }
+                pos = sep + 1;
+            }
+            progress_buf.erase(0, pos);
+        };
         try {
             if (is_git) {
                 Dependency picked = dep;
@@ -121,14 +218,18 @@ namespace crow {
 
                 bool cloned = false;
                 bool checked_out = false;
+                const char *git_verb = on_progress ? "--progress" : "--quiet";
                 if (!picked.tag.empty() && wanted.empty()) {
                     std::ofstream out(log, std::ios::binary | std::ios::app);
                     cloned = run_piped({{"git", "clone", "--depth", "1", "--branch", picked.tag,
-                                         "--single-branch", "--no-tags", "--quiet", "-c",
+                                         "--single-branch", "--no-tags", git_verb, "-c",
                                          "core.autocrlf=false", source, partial.string()},
                                         {},
                                         {}},
-                                       [&](const std::string &chunk) { out << chunk; }) == 0;
+                                       [&](const std::string &chunk) {
+                                           out << chunk;
+                                           feed_progress(chunk);
+                                       }) == 0;
                     if (cloned)
                         checked_out = true;
                     else
@@ -137,7 +238,10 @@ namespace crow {
                     std::string sha = !wanted.empty() ? wanted : picked.rev;
                     if (!sha.empty()) {
                         std::ofstream out(log, std::ios::binary | std::ios::app);
-                        auto sink = [&](const std::string &chunk) { out << chunk; };
+                        auto sink = [&](const std::string &chunk) {
+                            out << chunk;
+                            feed_progress(chunk);
+                        };
                         bool ok = run_piped({{"git", "init", "--quiet", partial.string()}, {}, {}},
                                             sink) == 0 &&
                                   run_piped({{"git", "-C", partial.string(), "remote", "add",
@@ -147,7 +251,7 @@ namespace crow {
                                             sink) == 0 &&
                                   run_piped({{"git", "-C", partial.string(), "-c",
                                               "core.autocrlf=false", "fetch", "--depth", "1",
-                                              "--no-tags", "--quiet", "origin", sha},
+                                              "--no-tags", git_verb, "origin", sha},
                                              {},
                                              {}},
                                             sink) == 0;
@@ -158,12 +262,28 @@ namespace crow {
                         }
                     }
                 }
-                if (!cloned)
-                    run_checked({{"git", "clone", "--quiet", "-c", "core.autocrlf=false", source,
-                                  partial.string()},
-                                 {},
-                                 {}},
-                                log, what);
+                if (!cloned) {
+                    if (on_progress) {
+                        std::ofstream out(log, std::ios::binary | std::ios::app);
+                        Command cmd{{"git", "clone", "--progress", "-c", "core.autocrlf=false",
+                                     source, partial.string()},
+                                    {},
+                                    {}};
+                        int code = run_piped(cmd, [&](const std::string &chunk) {
+                            out << chunk;
+                            feed_progress(chunk);
+                        });
+                        if (code != 0)
+                            throw Error(what + " failed\n  Command: " +
+                                        platform::command_line(cmd) + "\n  Log: " + log.string());
+                    } else {
+                        run_checked({{"git", "clone", "--quiet", "-c", "core.autocrlf=false",
+                                      source, partial.string()},
+                                     {},
+                                     {}},
+                                    log, what);
+                    }
+                }
                 std::string target = !wanted.empty()      ? wanted
                                      : picked.tag.empty() ? picked.rev
                                                           : "refs/tags/" + picked.tag;
@@ -290,11 +410,26 @@ namespace crow {
                     log, what);
                 remove_tree(partial / ".hg");
             } else {
-                run_checked(
-                    {{"curl", "-fsSL", "--proto-redir", "=https", "-o", archive.string(), source},
-                     {},
-                     {}},
-                    log, what);
+                if (on_progress) {
+                    std::ofstream out(log, std::ios::binary | std::ios::app);
+                    Command cmd{
+                        {"curl", "-fL", "--proto-redir", "=https", "-o", archive.string(), source},
+                        {},
+                        {}};
+                    int code = run_piped(cmd, [&](const std::string &chunk) {
+                        out << chunk;
+                        feed_progress(chunk);
+                    });
+                    if (code != 0)
+                        throw Error(what + " failed\n  Command: " + platform::command_line(cmd) +
+                                    "\n  Log: " + log.string());
+                } else {
+                    run_checked({{"curl", "-fsSL", "--proto-redir", "=https", "-o",
+                                  archive.string(), source},
+                                 {},
+                                 {}},
+                                log, what);
+                }
                 std::string actual = platform::sha256(archive);
                 if (actual != wanted)
                     throw Error(what + " failed: sha256 is " + actual + ", expected " + wanted);

@@ -43,6 +43,148 @@ namespace crow {
             return text;
         }
 
+        bool parse_uint_with_commas(const std::string &s, size_t &i, int &out)
+        {
+            while (i < s.size() && s[i] == ' ')
+                ++i;
+            if (i >= s.size() || !std::isdigit(static_cast<unsigned char>(s[i])))
+                return false;
+            long long val = 0;
+            while (i < s.size() &&
+                   (std::isdigit(static_cast<unsigned char>(s[i])) || s[i] == ',')) {
+                if (s[i] != ',')
+                    val = val * 10 + (s[i] - '0');
+                ++i;
+            }
+            if (val > 1000000000LL)
+                return false;
+            out = static_cast<int>(val);
+            return true;
+        }
+
+    }
+
+    bool parse_sub_progress(const std::string &line, int &current, int &total)
+    {
+        for (size_t i = 0; i < line.size(); ++i) {
+            if (line[i] != '[' && line[i] != '(')
+                continue;
+            char close = line[i] == '[' ? ']' : ')';
+            size_t j = i + 1;
+            int cur = 0;
+            if (!parse_uint_with_commas(line, j, cur))
+                continue;
+            while (j < line.size() && line[j] == ' ')
+                ++j;
+            if (j < line.size() && line[j] == '/') {
+                ++j;
+                int tot = 0;
+                if (!parse_uint_with_commas(line, j, tot))
+                    continue;
+                while (j < line.size() && line[j] == ' ')
+                    ++j;
+                if (j < line.size() && line[j] == close && tot > 0 && cur >= 0 && cur <= tot) {
+                    current = cur;
+                    total = tot;
+                    return true;
+                }
+            } else if (line[i] == '[' && j < line.size() && line[j] == '%') {
+                ++j;
+                while (j < line.size() && line[j] == ' ')
+                    ++j;
+                if (j < line.size() && line[j] == ']' && cur >= 0 && cur <= 100) {
+                    current = cur;
+                    total = 100;
+                    return true;
+                }
+            }
+        }
+        for (size_t i = 0; i < line.size(); ++i) {
+            if (!std::isdigit(static_cast<unsigned char>(line[i])))
+                continue;
+            if (i > 0 && std::isalnum(static_cast<unsigned char>(line[i - 1])))
+                continue;
+            size_t j = i;
+            int pct = 0;
+            while (j < line.size() && std::isdigit(static_cast<unsigned char>(line[j]))) {
+                pct = pct * 10 + (line[j++] - '0');
+                if (pct > 100)
+                    break;
+            }
+            if (j < line.size() && line[j] == '%' && pct >= 0 && pct <= 100) {
+                current = pct;
+                total = 100;
+                return true;
+            }
+            i = j;
+        }
+        return false;
+    }
+
+    std::vector<std::string> extract_error_lines(const std::string &text, size_t max_lines)
+    {
+        std::vector<std::string> all;
+        size_t pos = 0;
+        while (pos <= text.size()) {
+            size_t next = text.find('\n', pos);
+            std::string line =
+                next == std::string::npos ? text.substr(pos) : text.substr(pos, next - pos);
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (!line.empty() && line.rfind("FAILED: ", 0) != 0 &&
+                line.rfind("ninja: build stopped", 0) != 0 &&
+                line.rfind("ninja: subcommand failed", 0) != 0) {
+                all.push_back(std::move(line));
+            }
+            if (next == std::string::npos)
+                break;
+            pos = next + 1;
+        }
+        auto is_error_line = [](const std::string &l) {
+            static const char *const tokens[] = {
+                "error:",
+                "fatal error:",
+                "ERROR:",
+                "CMake Error",
+                "undefined reference",
+                "unresolved external symbol",
+                "LNK20",
+                "LNK11",
+                "ld.lld: error",
+                "lld-link: error",
+                "cannot find -l",
+                "No such file or directory",
+            };
+            for (const char *tok : tokens) {
+                if (l.find(tok) != std::string::npos)
+                    return true;
+            }
+            return false;
+        };
+        auto is_context_line = [](const std::string &l) {
+            if (l.empty())
+                return false;
+            return l[0] == ' ' || l[0] == '\t' || l.find('|') != std::string::npos ||
+                   l.find('^') != std::string::npos;
+        };
+
+        std::vector<std::string> out;
+        for (size_t i = 0; i < all.size() && out.size() < max_lines; ++i) {
+            if (!is_error_line(all[i]))
+                continue;
+            out.push_back(all[i]);
+            for (size_t k = 1; k <= 2 && i + k < all.size() && out.size() < max_lines; ++k) {
+                if (!is_context_line(all[i + k]))
+                    break;
+                out.push_back(all[i + k]);
+            }
+        }
+        if (out.empty() && !all.empty()) {
+            size_t start = all.size() > max_lines ? all.size() - max_lines : 0;
+            for (size_t i = start; i < all.size(); ++i)
+                out.push_back(all[i]);
+        }
+        return out;
     }
 
     std::string paint(const std::string &line, bool color)
@@ -215,6 +357,9 @@ namespace crow {
             ++units_;
         if (styled[0] == '(')
             total_ = styled.substr(styled.find('/') + 1, styled.find(')') - styled.find('/') - 1);
+        int cur = 0, tot = 0;
+        if (parse_sub_progress(styled, cur, tot))
+            view_.set_progress(cur, tot);
         view_.line(styled);
     }
 
@@ -279,6 +424,7 @@ namespace crow {
             std::string what = line.substr(used);
             if (what.rfind("Compiling ", 0) == 0 || what.rfind("Checking ", 0) == 0)
                 ++units_;
+            view_.set_progress(current, total);
             view_.line("(" + std::to_string(current) + "/" + std::to_string(total) + ") " + what);
             return;
         }

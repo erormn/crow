@@ -73,3 +73,41 @@ TEST_CASE("paint applies visual hierarchy and colors multi-line errors per line"
     CHECK(err.find("\x1b[90m  Command: clang\x1b[0m\n") != std::string::npos);
     CHECK(err.find("\x1b[90m  Log: out.log\x1b[0m") != std::string::npos);
 }
+
+TEST_CASE("parse_sub_progress handles ninja, bazel, and cmake progress formats")
+{
+    int cur = 0, tot = 0;
+    REQUIRE(parse_sub_progress("[7/15] Building C object foo.c.obj", cur, tot));
+    CHECK(cur == 7);
+    CHECK(tot == 15);
+
+    REQUIRE(parse_sub_progress("(12/40) Compiling bar.cpp", cur, tot));
+    CHECK(cur == 12);
+    CHECK(tot == 40);
+
+    REQUIRE(parse_sub_progress("[412 / 2,579] Compiling absl/base/log.cc", cur, tot));
+    CHECK(cur == 412);
+    CHECK(tot == 2579);
+
+    REQUIRE(parse_sub_progress("[ 42%] Building CXX object baz.cpp.obj", cur, tot));
+    CHECK(cur == 42);
+    CHECK(tot == 100);
+
+    CHECK_FALSE(parse_sub_progress("Configuring...", cur, tot));
+    CHECK_FALSE(parse_sub_progress("[20/10] invalid", cur, tot));
+}
+
+TEST_CASE("extract_error_lines filters wrapper noise and keeps diagnostics")
+{
+    std::string log = "FAILED: target/debug/obj/main.c.obj\n"
+                      "clang -c src/main.c\n"
+                      "src/main.c:4:5: error: use of undeclared identifier 'x'\n"
+                      "    4 |     x = 1;\n"
+                      "      |     ^\n"
+                      "ninja: build stopped: subcommand failed.\n";
+    auto lines = extract_error_lines(log, 10);
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0].find("error: use of undeclared identifier") != std::string::npos);
+    CHECK(lines[1].find("x = 1;") != std::string::npos);
+    CHECK(lines[2].find("^") != std::string::npos);
+}

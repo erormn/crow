@@ -7,12 +7,14 @@
 #include "report.hpp"
 #include "util.hpp"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 namespace crow {
@@ -195,6 +197,17 @@ namespace crow {
             return out;
         }
 
+        std::string format_dep_summary(const DepsResult &deps)
+        {
+            if (deps.rebuilt == 0 && deps.global_cached == 0)
+                return dependencies(deps.up_to_date) + " up to date";
+            std::string s = "deps: " + std::to_string(deps.up_to_date) + " cached";
+            if (deps.global_cached > 0)
+                s += " (" + std::to_string(deps.global_cached) + " global)";
+            s += ", " + std::to_string(deps.rebuilt) + " built";
+            return s;
+        }
+
     }
 
     std::vector<BinTarget> discover_bins(const fs::path &root, const Manifest &m)
@@ -361,7 +374,7 @@ namespace crow {
                                     counted(report.warnings(), "warning"));
                 std::string done = done_line(start);
                 if (!m.deps.empty())
-                    done += ", " + dependencies(deps.up_to_date) + " up to date";
+                    done += ", " + format_dep_summary(deps);
                 lines.push_back(done);
                 if (report.warnings() > 0)
                     lines.push_back("Log: " + log_rel);
@@ -373,18 +386,9 @@ namespace crow {
             }
             view.finish(code == 0);
             if (code != 0 && !report.diagnostics().empty()) {
-                std::istringstream diags(report.diagnostics());
-                std::string line;
-                int shown = 0;
                 std::cout << "\n";
-                while (std::getline(diags, line)) {
-                    if (shown < 40)
-                        std::cout << line << "\n";
-                    ++shown;
-                }
-                if (shown > 40)
-                    std::cout << "... (" << (shown - 40) << " more lines in " << log_rel << ")\n";
-                std::cout << std::flush;
+                render_lines(std::cout, extract_error_lines(report.diagnostics(), 24), color,
+                             platform::terminal_width());
             }
             if (code != 0)
                 throw Error("building " + m.name + " failed\n  Log: " + log_rel);
@@ -743,8 +747,10 @@ namespace crow {
                              counted(report.warnings(), "warning");
         std::string log_rel = log.lexically_proximate(fs::current_path()).generic_string();
         if (code == 0) {
-            std::vector<std::string> lines = {
-                counts, done_line(start) + ", " + dependencies(deps.up_to_date) + " up to date"};
+            std::string done = done_line(start);
+            if (!m.deps.empty())
+                done += ", " + format_dep_summary(deps);
+            std::vector<std::string> lines = {counts, done};
             if (report.warnings() > 0)
                 lines.push_back("Log: " + log_rel);
             view.summary(lines);
@@ -755,18 +761,9 @@ namespace crow {
         }
         view.finish(code == 0);
         if (code != 0 && !report.diagnostics().empty()) {
-            std::istringstream diags(report.diagnostics());
-            std::string line;
-            int shown = 0;
             std::cout << "\n";
-            while (std::getline(diags, line)) {
-                if (shown < 40)
-                    std::cout << line << "\n";
-                ++shown;
-            }
-            if (shown > 40)
-                std::cout << "... (" << (shown - 40) << " more lines in " << log_rel << ")\n";
-            std::cout << std::flush;
+            render_lines(std::cout, extract_error_lines(report.diagnostics(), 24), color,
+                         platform::terminal_width());
         }
         if (code != 0)
             throw Error("building " + m.name + " failed\n  Log: " + log_rel);
@@ -920,29 +917,59 @@ namespace crow {
             compile.argv.push_back("-v");
         run_checked(compile, {}, "building tests");
 
-        bool color = platform::is_terminal() && platform::environment_variable("NO_COLOR").empty();
-        int passed = 0;
-        std::cout << paint("[test] " + m.name + " (" + (release ? "release" : "debug") + ")", color)
-                  << '\n';
-        for (const auto &[label, exe] : exes) {
-            std::string output;
-            int code = run_piped({{exe.string()}, root, {}},
-                                 [&](const std::string &chunk) { output += chunk; });
-            if (code == 0) {
-                ++passed;
-                std::cout << paint("  Done " + label, color) << '\n';
-            } else {
-                std::cout << paint("  Failed " + label, color) << '\n';
-                if (!output.empty())
-                    std::cout << output << '\n';
+        bool tty = platform::is_terminal();
+        bool color = tty && platform::environment_variable("NO_COLOR").empty();
+        std::vector<TestCaseResult> results(exes.size());
+        size_t worker_count =
+            options.jobs > 0
+                ? std::min<size_t>(exes.size(), options.jobs)
+                : std::min<size_t>(exes.size(),
+                                   std::max<size_t>(1u, std::thread::hardware_concurrency()));
+        if (worker_count <= 1) {
+            for (size_t i = 0; i < exes.size(); ++i) {
+                auto t0 = std::chrono::steady_clock::now();
+                std::string output;
+                int code = run_piped({{exes[i].second.string()}, root, {}},
+                                     [&](const std::string &chunk) { output += chunk; });
+                double dur =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                results[i] = {exes[i].first, code == 0, dur, std::move(output)};
             }
+        } else {
+            std::atomic<size_t> next{0};
+            std::vector<std::thread> workers;
+            workers.reserve(worker_count);
+            for (size_t w = 0; w < worker_count; ++w) {
+                workers.emplace_back([&]() {
+                    for (;;) {
+                        size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                        if (i >= exes.size())
+                            break;
+                        auto t0 = std::chrono::steady_clock::now();
+                        std::string output;
+                        int code = run_piped({{exes[i].second.string()}, root, {}},
+                                             [&](const std::string &chunk) { output += chunk; });
+                        double dur =
+                            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+                                .count();
+                        results[i] = {exes[i].first, code == 0, dur, std::move(output)};
+                    }
+                });
+            }
+            for (auto &w : workers)
+                w.join();
         }
-        int total = static_cast<int>(exes.size());
-        std::cout << paint("  " + std::to_string(passed) + "/" + std::to_string(total) + " passed",
-                           color)
-                  << '\n';
-        std::cout << paint("  " + (passed == total ? done_line(start) : failed_line(start)), color)
-                  << '\n';
+
+        int passed = 0;
+        for (const auto &r : results)
+            if (r.passed)
+                ++passed;
+        int total = static_cast<int>(results.size());
+        double total_s =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        render_test_summary(std::cout,
+                            "[test] " + m.name + " (" + (release ? "release" : "debug") + ")",
+                            results, total_s, color, platform::terminal_width());
         return passed == total ? 0 : 1;
     }
 

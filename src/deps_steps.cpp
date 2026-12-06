@@ -253,8 +253,15 @@ namespace crow::deps_detail {
     [[noreturn]] void Steps::fail(const Command &command, const std::string &what)
     {
         if (!quiet_) {
+            log_.flush();
             view_.finish(false);
-            std::cout << error_;
+            bool color = tty_ && platform::environment_variable("NO_COLOR").empty();
+            std::string log_text = fs::exists(log_path_) ? read_file(log_path_) : error_;
+            auto err_lines = extract_error_lines(log_text, 16);
+            if (err_lines.empty())
+                err_lines = extract_error_lines(error_, 16);
+            if (!err_lines.empty())
+                render_lines(std::cout, err_lines, color, platform::terminal_width());
         }
         throw Error(what + " failed\n  Command: " + platform::command_line(command) +
                     "\n  Log: " + log_path_.string());
@@ -322,7 +329,7 @@ namespace crow::deps_detail {
                 line.rfind("-- Build files", 0) != 0) {
                 on_status_("Configuring... (" + counted(++checks_, "check") + ")");
             } else if (phase_ == Phase::build && !line.empty() && line[0] != ' ') {
-                on_status_(line);
+                on_status_(restyle(line));
             }
         }
         report_.take(line);

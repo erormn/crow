@@ -14,6 +14,7 @@
 #include <chrono>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -179,11 +180,249 @@ namespace {
             crow::self_update(CROW_VERSION, force);
             return 0;
         }
+        if (command == "doctor") {
+            if (args.size() > 1)
+                return usage();
+            auto probe_tool = [](const std::vector<std::string> &argv) -> std::string {
+                std::string out;
+                if (crow::run_piped({argv, {}, {}}, [&](const std::string &c) { out += c; }) != 0)
+                    return {};
+                size_t pos = 0;
+                while (pos <= out.size()) {
+                    size_t next = out.find('\n', pos);
+                    std::string line =
+                        next == std::string::npos ? out.substr(pos) : out.substr(pos, next - pos);
+                    while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+                        line.pop_back();
+                    size_t st = line.find_first_not_of(' ');
+                    if (st != std::string::npos) {
+                        std::string trimmed = line.substr(st);
+                        if (trimmed.size() > 72)
+                            trimmed.resize(72);
+                        return trimmed;
+                    }
+                    if (next == std::string::npos)
+                        break;
+                    pos = next + 1;
+                }
+                return "available";
+            };
+            auto add_tool = [&](std::vector<crow::DoctorRow> &rows, const std::string &section,
+                                const std::string &label, const std::vector<std::string> &argv,
+                                bool required) {
+                std::string ver =
+                    argv.empty() || argv[0].empty() ? std::string() : probe_tool(argv);
+                rows.push_back(
+                    {section, label, ver.empty() ? (required ? "MISSING" : "OPTIONAL") : "OK",
+                     ver.empty() ? (argv.empty() ? "not set" : argv[0] + " not found") : ver});
+            };
+
+            std::vector<crow::DoctorRow> rows;
+            std::string env_cc = crow::platform::environment_variable("CC");
+            std::string cc = env_cc.empty() ? crow::platform::default_compiler() : env_cc;
+            add_tool(rows, "Toolchain", "C compiler", {cc, "--version"}, true);
+            add_tool(rows, "Toolchain", "C++ compiler",
+                     {crow::platform::default_cxx_compiler(), "--version"}, true);
+            add_tool(rows, "Toolchain", "Ninja", {"ninja", "--version"}, true);
+            add_tool(rows, "Toolchain", "Archiver", {crow::platform::archiver(), "--version"},
+                     true);
+            add_tool(rows, "Toolchain", "Linker", {crow::platform::linker(), "--version"}, true);
+            add_tool(rows, "Toolchain", "Git", {"git", "--version"}, true);
+
+            add_tool(rows, "Build Systems", "CMake", {"cmake", "--version"}, false);
+            add_tool(rows, "Build Systems", "Meson", {"meson", "--version"}, false);
+            add_tool(rows, "Build Systems", "Bazel", {"bazel", "--version"}, false);
+            std::string make_tool = crow::platform::unix_tool("make");
+            add_tool(rows, "Build Systems", "Make",
+                     {make_tool.empty() ? "make" : make_tool, "--version"}, false);
+            add_tool(rows, "Build Systems", "pkg-config", {"pkg-config", "--version"}, false);
+            std::string sh_tool = crow::platform::unix_tool("sh");
+            add_tool(rows, "Build Systems", "Shell (sh)",
+                     {sh_tool.empty() ? "sh" : sh_tool, "--version"}, false);
+
+            unsigned int hw = std::thread::hardware_concurrency();
+            rows.push_back(
+                {"Environment", "Platform", "INFO",
+                 crow::platform::os_name() + " (" + std::to_string(hw > 0 ? hw : 1) + " threads)"});
+            fs::path cache = crow::platform::cache_dir();
+            std::error_code ec;
+            std::uint64_t cache_bytes = 0;
+            size_t cache_entries = 0;
+            if (fs::is_directory(cache, ec)) {
+                for (const auto &entry : fs::directory_iterator(cache, ec)) {
+                    if (entry.is_directory(ec))
+                        ++cache_entries;
+                }
+                for (fs::recursive_directory_iterator
+                         it(cache, fs::directory_options::skip_permission_denied, ec),
+                     end;
+                     it != end; it.increment(ec)) {
+                    if (ec) {
+                        ec.clear();
+                        continue;
+                    }
+                    if (it->is_regular_file(ec))
+                        cache_bytes += it->file_size(ec);
+                }
+            }
+            char cbuf[64];
+            if (cache_bytes >= 1024ULL * 1024ULL * 1024ULL) {
+                std::snprintf(cbuf, sizeof(cbuf), "%.2f GB",
+                              static_cast<double>(cache_bytes) / (1024.0 * 1024.0 * 1024.0));
+            } else if (cache_bytes >= 1024ULL * 1024ULL) {
+                std::snprintf(cbuf, sizeof(cbuf), "%.1f MB",
+                              static_cast<double>(cache_bytes) / (1024.0 * 1024.0));
+            } else {
+                std::snprintf(cbuf, sizeof(cbuf), "%.1f KB",
+                              static_cast<double>(cache_bytes) / 1024.0);
+            }
+            rows.push_back({"Environment", "Cache", "INFO",
+                            cache.generic_string() + " (" + std::to_string(cache_entries) +
+                                " entries, " + std::string(cbuf) + ")"});
+
+            if (fs::exists("crow.toml")) {
+                crow::Manifest m = crow::load_manifest("crow.toml");
+                rows.push_back({"Project", "Name", "INFO", m.name + " (" + m.type + ")"});
+                rows.push_back({"Project", "Standards", "INFO",
+                                "C " + m.c_standard + ", C++ " + m.cpp_standard});
+                size_t built_deps = 0;
+                for (const auto &d : m.deps) {
+                    if (fs::exists(fs::path("target/debug/deps") / (d.name + ".stamp")) ||
+                        fs::exists(fs::path("target/release/deps") / (d.name + ".stamp")))
+                        ++built_deps;
+                }
+                rows.push_back({"Project", "Dependencies", "INFO",
+                                std::to_string(m.deps.size()) + " declared (" +
+                                    std::to_string(built_deps) + " built)"});
+            }
+
+            crow::render_doctor_report(std::cout, "[doctor] crow " + std::string(CROW_VERSION),
+                                       rows, use_color(), crow::platform::terminal_width());
+            return 0;
+        }
+
         if (command == "tree") {
             if (args.size() > 1)
                 return usage();
             crow::render_tree(std::cout, crow::dependency_tree(fs::current_path()), use_color(),
                               crow::platform::terminal_width());
+            return 0;
+        }
+
+        if (command == "size") {
+            bool release = false;
+            std::string bin;
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (args[i] == "--release")
+                    release = true;
+                else if (args[i] == "--bin" && i + 1 < args.size())
+                    bin = args[++i];
+                else
+                    return usage();
+            }
+            crow::Manifest m = crow::load_manifest("crow.toml");
+            fs::path outdir = fs::path("target") / (release ? "release" : "debug");
+            fs::path artifact;
+            if (!bin.empty()) {
+                artifact = outdir / (bin + crow::platform::exe_suffix());
+            } else if (!m.build.output.empty()) {
+                fs::path p(m.build.output);
+                artifact = p.has_parent_path() ? p : outdir / p;
+            } else {
+                bool lib = m.type == "lib" || m.type == "static";
+                bool shared = m.type == "shared";
+                std::string suffix = lib      ? crow::platform::library_suffix()
+                                     : shared ? crow::platform::shared_library_suffix()
+                                              : crow::platform::exe_suffix();
+                artifact = outdir / (m.name + suffix);
+            }
+            if (!fs::exists(artifact))
+                throw crow::Error("no built artifact at '" + artifact.generic_string() +
+                                  "'; run 'crow build" + std::string(release ? " --release" : "") +
+                                  "' first");
+
+            std::uint64_t binary_bytes = fs::file_size(artifact);
+
+            std::string sections_line;
+            for (const char *tool : {"llvm-size", "size"}) {
+                std::string size_out;
+                if (crow::run_piped({{tool, artifact.string()}, {}, {}},
+                                    [&](const std::string &chunk) { size_out += chunk; }) == 0) {
+                    std::istringstream iss(size_out);
+                    std::string header, vals;
+                    if (std::getline(iss, header) && std::getline(iss, vals)) {
+                        std::istringstream vs(vals);
+                        std::uint64_t t = 0, d = 0, b = 0;
+                        if (vs >> t >> d >> b) {
+                            auto fmt_kb = [](std::uint64_t v) {
+                                char buf[32];
+                                std::snprintf(buf, sizeof(buf), "%.1f KB",
+                                              static_cast<double>(v) / 1024.0);
+                                return std::string(buf);
+                            };
+                            sections_line = "Sections: text " + fmt_kb(t) + " · data " + fmt_kb(d) +
+                                            " · bss " + fmt_kb(b);
+                        }
+                    }
+                    break;
+                }
+            }
+
+            std::vector<crow::SizeEntry> entries;
+            std::error_code ec;
+            fs::path obj_dir = outdir / "obj";
+            if (fs::is_directory(obj_dir, ec)) {
+                std::uint64_t proj_bytes = 0;
+                for (fs::recursive_directory_iterator
+                         it(obj_dir, fs::directory_options::skip_permission_denied, ec),
+                     end;
+                     it != end; it.increment(ec)) {
+                    if (ec) {
+                        ec.clear();
+                        continue;
+                    }
+                    if (!it->is_regular_file(ec))
+                        continue;
+                    std::string ext = it->path().extension().string();
+                    if (ext == ".obj" || ext == ".o" || ext == ".res")
+                        proj_bytes += it->file_size(ec);
+                }
+                if (proj_bytes > 0)
+                    entries.push_back({m.name + " (project)", proj_bytes, true});
+            }
+
+            fs::path deps_dir = outdir / "deps";
+            if (fs::is_directory(deps_dir, ec)) {
+                for (const auto &entry : fs::directory_iterator(deps_dir, ec)) {
+                    if (!entry.is_directory(ec))
+                        continue;
+                    fs::path lib_dir = entry.path() / "lib";
+                    if (!fs::is_directory(lib_dir, ec))
+                        continue;
+                    std::uint64_t dep_bytes = 0;
+                    for (fs::recursive_directory_iterator
+                             it(lib_dir, fs::directory_options::skip_permission_denied, ec),
+                         end;
+                         it != end; it.increment(ec)) {
+                        if (ec) {
+                            ec.clear();
+                            continue;
+                        }
+                        if (!it->is_regular_file(ec))
+                            continue;
+                        std::string ext = it->path().extension().string();
+                        if (ext == ".a" || ext == ".lib")
+                            dep_bytes += it->file_size(ec);
+                    }
+                    if (dep_bytes > 0)
+                        entries.push_back({entry.path().filename().string(), dep_bytes, false});
+                }
+            }
+
+            std::string title =
+                "[size] " + (bin.empty() ? m.name : bin) + (release ? " (release)" : " (debug)");
+            crow::render_size_report(std::cout, title, binary_bytes, sections_line, entries,
+                                     use_color(), crow::platform::terminal_width());
             return 0;
         }
         if (command == "doc") {

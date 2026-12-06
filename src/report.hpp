@@ -2,6 +2,7 @@
 #include "ui.hpp"
 #include <chrono>
 #include <string>
+#include <vector>
 
 namespace crow {
 
@@ -11,6 +12,8 @@ namespace crow {
     std::string paint(const std::string &line, bool color);
 
     std::string restyle(const std::string &line);
+    bool parse_sub_progress(const std::string &line, int &current, int &total);
+    std::vector<std::string> extract_error_lines(const std::string &text, size_t max_lines = 12);
     std::string counted(int count, const std::string &word);
 
     std::string dependencies(int count);

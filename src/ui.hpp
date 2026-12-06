@@ -1,6 +1,7 @@
 #pragma once
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <ostream>
@@ -23,6 +24,7 @@ namespace crow {
             void finish(bool ok);
             void clear();
             void collapse(const std::string &label, const std::string &detail);
+            void set_progress(int current, int total);
 
         private:
             void stop();
@@ -40,6 +42,9 @@ namespace crow {
             std::condition_variable cv_;
             bool active_ = false;
             std::thread ticker_;
+            int progress_current_ = 0;
+            int progress_total_ = 0;
+            bool osc_emitted_ = false;
     };
 
     class MultiTaskView {
@@ -54,6 +59,7 @@ namespace crow {
             void finish_task(size_t id, bool ok, const std::string &label,
                              const std::string &detail);
             void set_total(size_t total);
+            void set_progress(size_t id, int done, int total);
             void mark_completed();
             void close();
 
@@ -64,6 +70,11 @@ namespace crow {
                     size_t order = 0;
                     bool active = true;
                     bool failed = false;
+                    std::chrono::steady_clock::time_point started =
+                        std::chrono::steady_clock::now();
+                    std::chrono::steady_clock::time_point last_update = started;
+                    int sub_done = 0;
+                    int sub_total = 0;
             };
 
             void stop_locked();
@@ -82,6 +93,7 @@ namespace crow {
             std::condition_variable cv_;
             bool active_ = false;
             std::thread ticker_;
+            bool osc_emitted_ = false;
     };
 
     void render_lines(std::ostream &out, const std::vector<std::string> &lines, bool color,
@@ -91,5 +103,36 @@ namespace crow {
                          const std::vector<std::pair<std::string, std::string>> &fields, bool color,
                          int width);
     void render_tree(std::ostream &out, const std::string &tree_text, bool color, int width);
+
+    struct SizeEntry {
+            std::string label;
+            std::uint64_t bytes = 0;
+            bool is_project = false;
+    };
+
+    void render_size_report(std::ostream &out, const std::string &title, std::uint64_t binary_bytes,
+                            const std::string &sections_line, const std::vector<SizeEntry> &entries,
+                            bool color, int width);
+
+    struct DoctorRow {
+            std::string section;
+            std::string label;
+            std::string status;
+            std::string detail;
+    };
+
+    void render_doctor_report(std::ostream &out, const std::string &title,
+                              const std::vector<DoctorRow> &rows, bool color, int width);
+
+    struct TestCaseResult {
+            std::string label;
+            bool passed = true;
+            double duration_s = 0.0;
+            std::string output;
+    };
+
+    void render_test_summary(std::ostream &out, const std::string &title,
+                             const std::vector<TestCaseResult> &results, double total_s, bool color,
+                             int width);
 
 }
