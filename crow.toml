@@ -7,7 +7,7 @@ cpp-standard = "c++17"
 [build]
 sources = ["src/*.cpp"]
 include-dirs = ["src"]
-defines = ['CROW_VERSION="0.4.0"']
+defines = ['CROW_VERSION="0.4.1"']
 cxxflags = ["-Wall", "-Wextra"]
 
 [target.windows]

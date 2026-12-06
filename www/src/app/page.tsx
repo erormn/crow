@@ -24,7 +24,7 @@ export default function HomePage() {
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center px-6 py-16">
       <div className="mb-10">
         <span className="inline-block rounded-full border border-fd-border bg-fd-muted px-3 py-1 text-xs font-medium text-fd-muted-foreground">
-          v0.4.0 · Windows · Linux · macOS
+          v0.4.1 · Windows · Linux · macOS
         </span>
         <h1 className="mt-4 text-4xl font-bold tracking-tight sm:text-5xl">
           A package manager and build tool for C/C++
